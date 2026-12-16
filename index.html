@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -15,18 +14,21 @@ header strong{font-size:19px}
 header small{display:block;color:#aaa;margin-top:4px}
 button{cursor:pointer;border:0;color:white}
 .new{margin-right:auto;background:#29233f;padding:10px 14px;border-radius:12px}
+.key{background:#29233f;padding:10px 12px;border-radius:12px}
 main{max-width:800px;margin:auto;height:calc(100dvh - 150px);display:flex;flex-direction:column}
 #welcome{text-align:center;margin:auto;padding:20px}
 #welcome h1{font-size:30px}
 #welcome p{color:#a7a5b6;line-height:1.8}
 #messages{flex:1;overflow-y:auto;padding:20px 14px}
-.msg{padding:13px 16px;margin:12px 0;border-radius:17px;max-width:85%;line-height:1.8;white-space:pre-wrap}
+.msg{padding:13px 16px;margin:12px 0;border-radius:17px;max-width:85%;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
 .user{background:#51418f;margin-left:auto}
 .ai{background:#202635;margin-right:auto}
+.err{background:#4a2330;margin-right:auto}
 footer{padding:12px;max-width:800px;margin:auto}
 .composer{display:flex;gap:9px;background:#202635;padding:9px;border-radius:20px}
-textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:none;padding:12px;font-size:15px;min-width:0}
+textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:none;padding:12px;font-size:15px;min-width:0;font-family:inherit}
 #send{background:#9278f5;border-radius:15px;padding:0 19px;font-size:20px}
+#send:disabled{opacity:.5}
 .note{text-align:center;color:#777;font-size:11px;margin-top:10px}
 </style>
 </head>
@@ -35,6 +37,7 @@ textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:non
 <div class="logo">✦</div>
 <div><strong>Enkidu AI</strong><small>مساعدك الذكي</small></div>
 <button class="new" onclick="newChat()">＋ محادثة جديدة</button>
+<button class="key" onclick="askKey()" title="مفتاح API">🔑</button>
 </header>
 
 <main>
@@ -50,25 +53,36 @@ textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:non
 <textarea id="input" rows="1" placeholder="اكتب رسالتك هنا..."></textarea>
 <button id="send" onclick="sendMessage()">↑</button>
 </div>
-<div class="note">Enkidu AI · نسخة تجريبية أولية</div>
+<div class="note">Enkidu AI · نسخة تجريبية</div>
 </footer>
 
 <script>
+const MODEL='claude-sonnet-5-5';
+const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. رد بنفس لغة المستخدم، وإذا كتب بالعربية العراقية رد عليه ببساطة وبأسلوب قريب منه.';
+
 const input=document.getElementById('input');
 const messages=document.getElementById('messages');
 const welcome=document.getElementById('welcome');
+const sendBtn=document.getElementById('send');
 
 let history=JSON.parse(localStorage.getItem('enkidu-chat')||'[]');
+let busy=false;
+let pending=false;
+let errorText='';
+
+function addBubble(cls,text){
+const div=document.createElement('div');
+div.className='msg '+cls;
+div.textContent=text;
+messages.appendChild(div);
+}
 
 function render(){
 messages.innerHTML='';
-welcome.style.display=history.length?'none':'block';
-history.forEach(m=>{
-const div=document.createElement('div');
-div.className='msg '+(m.role==='user'?'user':'ai');
-div.textContent=m.text;
-messages.appendChild(div);
-});
+welcome.style.display=(history.length||pending)?'none':'block';
+history.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text));
+if(pending)addBubble('ai','...');
+if(errorText)addBubble('err','⚠️ '+errorText);
 messages.scrollTop=messages.scrollHeight;
 }
 
@@ -78,26 +92,76 @@ localStorage.setItem('enkidu-chat',JSON.stringify(history));
 
 function newChat(){
 history=[];
+errorText='';
 save();
 render();
 }
 
-function sendMessage(){
+function askKey(){
+const old=localStorage.getItem('enkidu-key')||'';
+const k=prompt('الصق مفتاح API هنا (ينحفظ بمتصفحك فقط):',old);
+if(k&&k.trim()){
+localStorage.setItem('enkidu-key',k.trim());
+return k.trim();
+}
+return old||null;
+}
+
+async function sendMessage(){
+if(busy)return;
 const text=input.value.trim();
 if(!text)return;
+
+let key=localStorage.getItem('enkidu-key');
+if(!key){
+key=askKey();
+if(!key)return;
+}
+
+errorText='';
 history.push({role:'user',text});
 input.value='';
 save();
+busy=true;
+pending=true;
+sendBtn.disabled=true;
 render();
 
-setTimeout(()=>{
-history.push({
-role:'assistant',
-text:'أهلاً بك! واجهة Enkidu AI تعمل بنجاح. اتصال الذكاء الاصطناعي الحقيقي سيتم تفعيله في الخطوة القادمة. ✨'
+try{
+const res=await fetch('https://api.anthropic.com/v1/messages',{
+method:'POST',
+headers:{
+'content-type':'application/json',
+'x-api-key':key,
+'anthropic-version':'2023-06-01',
+'anthropic-dangerous-direct-browser-access':'true'
+},
+body:JSON.stringify({
+model:MODEL,
+max_tokens:1500,
+system:SYSTEM,
+messages:history.map(m=>({role:m.role,content:m.text}))
+})
 });
+const data=await res.json();
+if(!res.ok){
+if(res.status===401)localStorage.removeItem('enkidu-key');
+throw new Error(res.status===401?'المفتاح غلط، اضغط 🔑 وأدخله من جديد.':(data.error&&data.error.message)||'خطأ غير معروف');
+}
+const reply=data.content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+history.push({role:'assistant',text:reply||'(رد فارغ)'});
 save();
+}catch(e){
+history.pop();
+input.value=text;
+save();
+errorText=e.message==='Failed to fetch'?'ما كدرت أتصل. تأكد من الإنترنت.':e.message;
+}finally{
+busy=false;
+pending=false;
+sendBtn.disabled=false;
 render();
-},700);
+}
 }
 
 input.addEventListener('keydown',e=>{
