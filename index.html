@@ -23,7 +23,7 @@ main{max-width:800px;margin:auto;height:calc(100dvh - 150px);display:flex;flex-d
 .msg{padding:13px 16px;margin:12px 0;border-radius:17px;max-width:85%;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
 .user{background:#51418f;margin-left:auto}
 .ai{background:#202635;margin-right:auto}
-.err{background:#4a2330;margin-right:auto}
+.err{background:#4a2330;margin-right:auto;direction:ltr;text-align:left}
 footer{padding:12px;max-width:800px;margin:auto}
 .composer{display:flex;gap:9px;background:#202635;padding:9px;border-radius:20px}
 textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:none;padding:12px;font-size:15px;min-width:0;font-family:inherit}
@@ -57,8 +57,9 @@ textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:non
 </footer>
 
 <script>
-const MODEL='claude-sonnet-5-5';
+const MODELS=['gemini-3.8-flash','gemini-3.6-flash','gemini-2.5-flash'];
 const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. رد بنفس لغة المستخدم، وإذا كتب بالعربية العراقية رد عليه ببساطة وبأسلوب قريب منه.';
+const KEY_NAME='enkidu-gkey';
 
 const input=document.getElementById('input');
 const messages=document.getElementById('messages');
@@ -98,13 +99,37 @@ render();
 }
 
 function askKey(){
-const old=localStorage.getItem('enkidu-key')||'';
-const k=prompt('الصق مفتاح API هنا (ينحفظ بمتصفحك فقط):',old);
+const old=localStorage.getItem(KEY_NAME)||'';
+const k=prompt('الصق مفتاح Gemini هنا (ينحفظ بمتصفحك فقط):',old);
 if(k&&k.trim()){
-localStorage.setItem('enkidu-key',k.trim());
+localStorage.setItem(KEY_NAME,k.trim());
 return k.trim();
 }
 return old||null;
+}
+
+async function callGemini(key){
+const body=JSON.stringify({
+systemInstruction:{parts:[{text:SYSTEM}]},
+contents:history.map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.text}]}))
+});
+let res,data,usedModel='';
+for(const model of MODELS){
+usedModel=model;
+res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{
+method:'POST',
+headers:{'content-type':'application/json','x-goog-api-key':key},
+body
+});
+data=await res.json();
+if(res.status!==404)break;
+}
+if(!res.ok){
+const msg=(data.error&&data.error.message)||'unknown error';
+throw new Error('['+res.status+'] '+usedModel+': '+msg);
+}
+const parts=(data.candidates&&data.candidates[0]&&data.candidates[0].content&&data.candidates[0].content.parts)||[];
+return parts.map(p=>p.text||'').join('')||'(ما كدرت أرد على هذا السؤال)';
 }
 
 async function sendMessage(){
@@ -112,7 +137,7 @@ if(busy)return;
 const text=input.value.trim();
 if(!text)return;
 
-let key=localStorage.getItem('enkidu-key');
+let key=localStorage.getItem(KEY_NAME);
 if(!key){
 key=askKey();
 if(!key)return;
@@ -128,34 +153,14 @@ sendBtn.disabled=true;
 render();
 
 try{
-const res=await fetch('https://api.anthropic.com/v1/messages',{
-method:'POST',
-headers:{
-'content-type':'application/json',
-'x-api-key':key,
-'anthropic-version':'2023-06-01',
-'anthropic-dangerous-direct-browser-access':'true'
-},
-body:JSON.stringify({
-model:MODEL,
-max_tokens:1500,
-system:SYSTEM,
-messages:history.map(m=>({role:m.role,content:m.text}))
-})
-});
-const data=await res.json();
-if(!res.ok){
-if(res.status===401)localStorage.removeItem('enkidu-key');
-throw new Error(res.status===401?'المفتاح غلط، اضغط 🔑 وأدخله من جديد.':(data.error&&data.error.message)||'خطأ غير معروف');
-}
-const reply=data.content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
-history.push({role:'assistant',text:reply||'(رد فارغ)'});
+const reply=await callGemini(key);
+history.push({role:'assistant',text:reply});
 save();
 }catch(e){
 history.pop();
 input.value=text;
 save();
-errorText=e.message==='Failed to fetch'?'ما كدرت أتصل. تأكد من الإنترنت.':e.message;
+errorText=e.message==='Failed to fetch'?'Network error. Check your internet.':e.message;
 }finally{
 busy=false;
 pending=false;
