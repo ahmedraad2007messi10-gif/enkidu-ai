@@ -1,7 +1,4 @@
-const MODELS=['gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash'];
-const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
-const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. رد بنفس لغة المستخدم، وإذا كتب بالعربية العراقية رد عليه ببساطة وبأسلوب قريب منه. خلي ردودك مختصرة ومباشرة إلا إذا طلب المستخدم تفصيل. تاريخ اليوم ووقته الآن: '+new Date().toLocaleString('ar-IQ',{dateStyle:'full',timeStyle:'short'})+'. اعتمد عليه عند السؤال عن التاريخ أو الوقت.';
-const KEY_NAME='enkidu-gkey';
+const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. رد بنفس لغة المستخدم، وإذا كتب بالعربية العراقية رد عليه ببساطة وبأسلوب قريب منه. خلي ردودك مختصرة ومباشرة إلا إذا طلب المستخدم تفصيل.';
 
 const input=document.getElementById('input');
 const messages=document.getElementById('messages');
@@ -40,40 +37,28 @@ save();
 render();
 }
 
-function askKey(){
-const old=localStorage.getItem(KEY_NAME)||'';
-const k=prompt('الصق مفتاح Gemini هنا (ينحفظ بمتصفحك فقط):',old);
-if(k&&k.trim()){
-localStorage.setItem(KEY_NAME,k.trim());
-return k.trim();
-}
-return old||null;
-}
+function askKey(){}
 
-async function streamGemini(key,onText){
+async function streamGemini(onText){
 let h=history.slice(-12);
 while(h.length&&h[0].role!=='user')h.shift();
+const stamp='[تاريخ اليوم الآن: '+new Date().toLocaleString('ar-IQ',{dateStyle:'full',timeStyle:'short'})+']\n';
 const body=JSON.stringify({
 systemInstruction:{parts:[{text:SYSTEM}]},
-contents:h.map(m=>({role:m.role==='user'?'user':'model',parts:[{text:m.text}]})),
+contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text}]})),
 generationConfig:{maxOutputTokens:1024}
 });
 
-let res,used='';
-for(const model of MODELS){
-used=model;
-res=await fetch(BASE+model+':streamGenerateContent?alt=sse',{
+const res=await fetch('/api/chat',{
 method:'POST',
-headers:{'content-type':'application/json','x-goog-api-key':key},
+headers:{'content-type':'application/json'},
 body
 });
-if(res.status!==404&&res.status!==429)break;
-}
 
 if(!res.ok){
 let msg='unknown error';
 try{const d=await res.json();msg=(d.error&&d.error.message)||msg;}catch(e){}
-throw new Error('['+res.status+'] '+used+': '+msg);
+throw new Error('['+res.status+'] '+msg);
 }
 
 const reader=res.body.getReader();
@@ -105,12 +90,6 @@ if(busy)return;
 const text=input.value.trim();
 if(!text)return;
 
-let key=localStorage.getItem(KEY_NAME);
-if(!key){
-key=askKey();
-if(!key)return;
-}
-
 errorText='';
 history.push({role:'user',text});
 input.value='';
@@ -123,7 +102,7 @@ const live=addBubble('ai','...');
 messages.scrollTop=messages.scrollHeight;
 
 try{
-const reply=await streamGemini(key,t=>{
+const reply=await streamGemini(t=>{
 live.textContent=t;
 messages.scrollTop=messages.scrollHeight;
 });
