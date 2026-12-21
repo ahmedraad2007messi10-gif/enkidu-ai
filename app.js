@@ -99,13 +99,134 @@ save();
 render();
 }
 
-function addBubble(cls,text){
+/* ---------- تنسيق الردود (Markdown آمن) ---------- */
+
+function esc(s){
+return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function inline(s){
+const codes=[];
+s=s.replace(/`([^`\n]+)`/g,(m,c)=>{codes.push(c);return '\u0000'+(codes.length-1)+'\u0000';});
+s=s.replace(/\*\*([^*\n]+?)\*\*/g,'<strong>$1</strong>');
+s=s.replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\*)/g,'$1<em>$2</em>');
+s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+s=s.replace(/\u0000(\d+)\u0000/g,(m,i)=>'<code>'+codes[i]+'</code>');
+return s;
+}
+
+function md(text){
+const lines=esc(text.replace(/\r/g,'')).split('\n');
+let html='',i=0,para=[];
+const flush=()=>{
+if(para.length){html+='<p>'+para.map(inline).join('<br>')+'</p>';para=[];}
+};
+while(i<lines.length){
+const l=lines[i];
+let m;
+if((m=l.match(/^\s*```\s*([\w+#-]*)/))){
+flush();
+const code=[];
+i++;
+while(i<lines.length&&!/^\s*```/.test(lines[i])){code.push(lines[i]);i++;}
+i++;
+html+='<div class="code"><div class="codebar"><span>'+(m[1]||'code')+'</span><button class="copy">نسخ</button></div><pre><code>'+code.join('\n')+'</code></pre></div>';
+continue;
+}
+if(!l.trim()){flush();i++;continue;}
+if((m=l.match(/^\s*(#{1,6})\s+(.*)$/))){
+flush();
+const h=m[1].length<=2?3:4;
+html+='<h'+h+'>'+inline(m[2])+'</h'+h+'>';
+i++;
+continue;
+}
+if(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)){flush();html+='<hr>';i++;continue;}
+if(/^\s*&gt;/.test(l)){
+flush();
+const q=[];
+while(i<lines.length&&/^\s*&gt;/.test(lines[i])){q.push(lines[i].replace(/^\s*&gt;\s?/,''));i++;}
+html+='<blockquote>'+q.map(inline).join('<br>')+'</blockquote>';
+continue;
+}
+if(/^\s*[-*•]\s+/.test(l)){
+flush();
+const it=[];
+while(i<lines.length&&/^\s*[-*•]\s+/.test(lines[i])){it.push(lines[i].replace(/^\s*[-*•]\s+/,''));i++;}
+html+='<ul>'+it.map(x=>'<li>'+inline(x)+'</li>').join('')+'</ul>';
+continue;
+}
+if(/^\s*\d+[.)]\s+/.test(l)){
+flush();
+const it=[];
+while(i<lines.length&&/^\s*\d+[.)]\s+/.test(lines[i])){it.push(lines[i].replace(/^\s*\d+[.)]\s+/,''));i++;}
+html+='<ol>'+it.map(x=>'<li>'+inline(x)+'</li>').join('')+'</ol>';
+continue;
+}
+para.push(l);
+i++;
+}
+flush();
+return html;
+}
+
+/* ---------- الواجهة ---------- */
+
+function setAi(div,text){
+div.dataset.raw=text;
+div.querySelector('.body').innerHTML=md(text);
+}
+
+function addBubble(cls,text,final){
 const div=document.createElement('div');
 div.className='msg '+cls;
+if(cls==='ai'){
+const body=document.createElement('div');
+body.className='body';
+div.appendChild(body);
+setAi(div,text);
+if(final){
+const b=document.createElement('button');
+b.className='copyall';
+b.textContent='نسخ الرد';
+div.appendChild(b);
+}
+}else{
 div.textContent=text;
+}
 messages.appendChild(div);
 return div;
 }
+
+async function copyText(t,btn){
+try{
+await navigator.clipboard.writeText(t);
+}catch(e){
+const ta=document.createElement('textarea');
+ta.value=t;
+ta.style.position='fixed';
+ta.style.opacity='0';
+document.body.appendChild(ta);
+ta.select();
+try{document.execCommand('copy');}catch(_){}
+ta.remove();
+}
+const old=btn.textContent;
+btn.textContent='تم ✓';
+setTimeout(()=>{btn.textContent=old;},1500);
+}
+
+messages.addEventListener('click',e=>{
+const b=e.target.closest('button.copy,button.copyall');
+if(!b)return;
+if(b.classList.contains('copy')){
+const code=b.closest('.code').querySelector('code');
+copyText(code.textContent,b);
+}else{
+const m=b.closest('.msg');
+copyText(m.dataset.raw||'',b);
+}
+});
 
 function renderList(){
 chatList.innerHTML='';
@@ -130,7 +251,7 @@ function render(){
 const c=cur();
 messages.innerHTML='';
 welcome.style.display=(c.messages.length||busy)?'none':'block';
-c.messages.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text));
+c.messages.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text,true));
 if(errorText)addBubble('err','⚠️ '+errorText);
 messages.scrollTop=messages.scrollHeight;
 renderList();
@@ -198,12 +319,12 @@ busy=true;
 sendBtn.disabled=true;
 render();
 
-const live=addBubble('ai','...');
+const live=addBubble('ai','...',false);
 messages.scrollTop=messages.scrollHeight;
 
 try{
 const reply=await streamGemini(c,t=>{
-live.textContent=t;
+setAi(live,t);
 messages.scrollTop=messages.scrollHeight;
 });
 c.messages.push({role:'assistant',text:reply});
@@ -232,5 +353,11 @@ sendMessage();
 document.addEventListener('keydown',e=>{
 if(e.key==='Escape')toggleDrawer(false);
 });
+
+if('serviceWorker' in navigator){
+window.addEventListener('load',()=>{
+navigator.serviceWorker.register('/sw.js').catch(()=>{});
+});
+}
 
 render();
