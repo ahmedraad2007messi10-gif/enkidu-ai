@@ -35,3 +35,22 @@ textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:non
 .del{background:transparent;font-size:15px;padding:4px 6px;opacity:.7}
 .dfoot{padding:14px 16px 20px}
 .newchat{width:100%;background:#9278f5;border-radius:16px;padding:14px;font-size:16px;font-weight:bold}
+
+.msg.ai{white-space:normal}
+.msg p{margin:0 0 .7em}
+.msg h3,.msg h4{margin:.9em 0 .4em;line-height:1.5}
+.msg h3{font-size:18px}
+.msg h4{font-size:16px}
+.msg ul,.msg ol{margin:0 0 .7em;padding-right:22px;padding-left:0}
+.msg li{margin:.2em 0}
+.msg blockquote{margin:0 0 .7em;padding:4px 12px;border-right:3px solid #9278f5;color:#c9c6dd;background:rgba(255,255,255,.04);border-radius:8px}
+.msg hr{border:0;border-top:1px solid #3a3f52;margin:.9em 0}
+.msg a{color:#b9a8ff;word-break:break-all}
+.msg code{background:rgba(255,255,255,.1);padding:2px 6px;border-radius:6px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;direction:ltr;unicode-bidi:isolate}
+.code{margin:0 0 .8em;background:#0b0e16;border:1px solid #292d3b;border-radius:12px;overflow:hidden;direction:ltr}
+.codebar{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#161a26;font-size:12px;color:#9aa0b4}
+.copy,.copyall{background:rgba(255,255,255,.1);padding:4px 10px;border-radius:8px;font-size:12px}
+.copyall{display:block;margin-top:10px;color:#c9c6dd}
+.code pre{margin:0;padding:12px;overflow-x:auto}
+.code pre code{background:none;padding:0;white-space:pre;font-size:13px;line-height:1.6;display:block}
+.msg>.body>*:last-child{margin-bottom:0}
