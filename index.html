@@ -9,10 +9,22 @@
 </head>
 <body>
 <header>
+<button class="menu" onclick="toggleDrawer(true)" aria-label="القائمة">☰</button>
 <div class="logo">✦</div>
 <div><strong>Enkidu AI</strong><small>مساعدك الذكي</small></div>
-<button class="new" onclick="newChat()">＋ محادثة جديدة</button>
 </header>
+
+<div id="overlay" onclick="toggleDrawer(false)"></div>
+<aside id="drawer">
+<div class="dhead">
+<span>المحادثات</span>
+<button class="close" onclick="toggleDrawer(false)">✕</button>
+</div>
+<div id="chatList"></div>
+<div class="dfoot">
+<button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
+</div>
+</aside>
 
 <main>
 <div id="welcome">
