@@ -12,7 +12,12 @@ if(url.pathname!=='/api/chat')return env.ASSETS.fetch(request);
 if(request.method!=='POST')return json({error:{message:'Method not allowed'}},405);
 if(request.headers.get('origin')!==url.origin)return json({error:{message:'Forbidden'}},403);
 if(!env.GEMINI_API_KEY)return json({error:{message:'Server not configured'}},500);
-
+const pass=request.headers.get('x-enkidu-key')||'';
+const real=env.APP_PASSWORD||'';
+let ok=real.length>0&&pass.length===real.length;
+if(ok){let d=0;for(let i=0;i<real.length;i++)d|=pass.charCodeAt(i)^real.charCodeAt(i);ok=d===0;}
+if(!ok)return json({error:{message:'Wrong key'}},401);
+if(request.headers.get('x-check')==='1')return json({ok:true},200);
 const body=await request.text();
 if(body.length>200000)return json({error:{message:'Request too large'}},413);
 
