@@ -1,4 +1,5 @@
-const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. رد بنفس لغة المستخدم، وإذا كتب بالعربية العراقية رد عليه ببساطة وبأسلوب قريب منه. خلي ردودك مختصرة ومباشرة إلا إذا طلب المستخدم تفصيل.';
+const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل.';
+const PASS_KEY='enkidu-pass';
 
 const input=document.getElementById('input');
 const messages=document.getElementById('messages');
@@ -10,6 +11,58 @@ const chatList=document.getElementById('chatList');
 
 let busy=false;
 let errorText='';
+let lockEl=null;
+
+/* ---------- كلمة السر ---------- */
+
+function getPass(){return localStorage.getItem(PASS_KEY)||'';}
+
+function showLock(msg){
+if(!lockEl){
+lockEl=document.createElement('div');
+lockEl.style.cssText='position:fixed;inset:0;z-index:100;background:#10131d;display:flex;align-items:center;justify-content:center;padding:24px;direction:rtl';
+lockEl.innerHTML='<div style="width:100%;max-width:360px;text-align:center"><div style="font-size:26px;font-weight:bold;margin-bottom:8px">Enkidu AI</div><div style="color:#a7a5b6;margin-bottom:22px">اكتب كلمة السر للدخول</div><input id="lockInput" type="password" autocomplete="current-password" placeholder="كلمة السر" style="width:100%;padding:14px;border-radius:14px;border:1px solid #292d3b;background:#202635;color:#fff;font-size:16px;outline:none;text-align:center"><button id="lockBtn" style="width:100%;margin-top:12px;padding:14px;border-radius:14px;background:#9278f5;font-size:16px;font-weight:bold">دخول</button><div id="lockMsg" style="color:#ff8a9b;margin-top:14px;min-height:20px"></div></div>';
+document.body.appendChild(lockEl);
+document.getElementById('lockBtn').onclick=submitLock;
+document.getElementById('lockInput').addEventListener('keydown',e=>{if(e.key==='Enter')submitLock();});
+}
+document.getElementById('lockMsg').textContent=msg||'';
+setTimeout(()=>{const i=document.getElementById('lockInput');if(i)i.focus();},50);
+}
+
+async function submitLock(){
+const inp=document.getElementById('lockInput');
+const btn=document.getElementById('lockBtn');
+const msg=document.getElementById('lockMsg');
+const pw=inp.value.trim();
+if(!pw)return;
+btn.disabled=true;
+msg.textContent='جاري التحقق...';
+try{
+const r=await fetch('/api/chat',{
+method:'POST',
+headers:{'content-type':'application/json','x-enkidu-key':pw,'x-check':'1'},
+body:'{}'
+});
+if(r.ok){
+localStorage.setItem(PASS_KEY,pw);
+lockEl.remove();
+lockEl=null;
+return;
+}
+if(r.status===401){
+msg.textContent='كلمة السر غلط';
+inp.value='';
+}else{
+msg.textContent='صار خطأ ('+r.status+')، حاول مرة ثانية';
+}
+}catch(e){
+msg.textContent='ما كدرت أتصل. تأكد من الإنترنت.';
+}
+btn.disabled=false;
+}
+
+/* ---------- المحادثات ---------- */
 
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7);}
 
@@ -269,9 +322,15 @@ generationConfig:{maxOutputTokens:1024}
 
 const res=await fetch('/api/chat',{
 method:'POST',
-headers:{'content-type':'application/json'},
+headers:{'content-type':'application/json','x-enkidu-key':getPass()},
 body
 });
+
+if(res.status===401){
+localStorage.removeItem(PASS_KEY);
+showLock('كلمة السر غير صحيحة، اكتبها من جديد');
+throw new Error('AUTH');
+}
 
 if(!res.ok){
 let msg='unknown error';
@@ -307,6 +366,7 @@ async function sendMessage(){
 if(busy)return;
 const text=input.value.trim();
 if(!text)return;
+if(!getPass()){showLock();return;}
 
 const c=cur();
 errorText='';
@@ -335,7 +395,9 @@ c.messages.pop();
 if(!c.messages.length)c.title='محادثة جديدة';
 input.value=text;
 save();
+if(e.message!=='AUTH'){
 errorText=e.message==='Failed to fetch'?'Network error. Check your internet.':e.message;
+}
 }finally{
 busy=false;
 sendBtn.disabled=false;
@@ -361,3 +423,4 @@ navigator.serviceWorker.register('/sw.js').catch(()=>{});
 }
 
 render();
+if(!getPass())showLock();
