@@ -17,6 +17,7 @@
 <header>
 <button class="menu" onclick="toggleDrawer(true)" aria-label="القائمة">☰</button>
 <div><strong>Enkidu AI</strong><small>مساعدك الذكي</small></div>
+<div id="quota" hidden></div>
 </header>
 
 <div id="overlay" onclick="toggleDrawer(false)"></div>
@@ -28,6 +29,10 @@
 <div id="chatList"></div>
 <div class="dfoot">
 <button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
+<div class="account">
+<span id="accountName"></span>
+<button id="logout" onclick="logout()">تسجيل خروج</button>
+</div>
 </div>
 </aside>
 
@@ -46,6 +51,18 @@
 </div>
 <div class="note">Enkidu AI</div>
 </footer>
+
+<div id="auth" hidden>
+<form id="authForm">
+<h2>Enkidu AI</h2>
+<p id="authTitle"></p>
+<input id="authUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="اسم المستخدم" aria-label="اسم المستخدم" required>
+<input id="authPass" type="password" maxlength="128" placeholder="كلمة السر" aria-label="كلمة السر" required>
+<button id="authSubmit" type="submit"></button>
+<div id="authMsg" role="alert"></div>
+<button id="authSwitch" type="button"></button>
+</form>
+</div>
 
 <script src="app.js"></script>
 </body>

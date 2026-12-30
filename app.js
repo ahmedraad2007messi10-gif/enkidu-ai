@@ -1,5 +1,5 @@
 const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل.';
-const PASS_KEY='enkidu-pass';
+const USER_KEY='enkidu-user';
 
 const input=document.getElementById('input');
 const messages=document.getElementById('messages');
@@ -11,55 +11,106 @@ const chatList=document.getElementById('chatList');
 
 let busy=false;
 let errorText='';
-let lockEl=null;
+let user=localStorage.getItem(USER_KEY)||'';
+let registering=false;
 
-/* ---------- كلمة السر ---------- */
+/* ---------- الحساب ---------- */
 
-function getPass(){return localStorage.getItem(PASS_KEY)||'';}
+const $=id=>document.getElementById(id);
 
-function showLock(msg){
-if(!lockEl){
-lockEl=document.createElement('div');
-lockEl.style.cssText='position:fixed;inset:0;z-index:100;background:#10131d;display:flex;align-items:center;justify-content:center;padding:24px;direction:rtl';
-lockEl.innerHTML='<div style="width:100%;max-width:360px;text-align:center"><div style="font-size:26px;font-weight:bold;margin-bottom:8px">Enkidu AI</div><div style="color:#a7a5b6;margin-bottom:22px">اكتب كلمة السر للدخول</div><input id="lockInput" type="password" autocomplete="current-password" placeholder="كلمة السر" style="width:100%;padding:14px;border-radius:14px;border:1px solid #292d3b;background:#202635;color:#fff;font-size:16px;outline:none;text-align:center"><button id="lockBtn" style="width:100%;margin-top:12px;padding:14px;border-radius:14px;background:#9278f5;font-size:16px;font-weight:bold">دخول</button><div id="lockMsg" style="color:#ff8a9b;margin-top:14px;min-height:20px"></div></div>';
-document.body.appendChild(lockEl);
-document.getElementById('lockBtn').onclick=submitLock;
-document.getElementById('lockInput').addEventListener('keydown',e=>{if(e.key==='Enter')submitLock();});
-}
-document.getElementById('lockMsg').textContent=msg||'';
-setTimeout(()=>{const i=document.getElementById('lockInput');if(i)i.focus();},50);
+function setMode(reg){
+registering=reg;
+$('authTitle').textContent=reg?'أنشئ حسابك الجديد':'سجّل دخولك للمتابعة';
+$('authSubmit').textContent=reg?'إنشاء حساب':'دخول';
+$('authSwitch').textContent=reg?'عندك حساب؟ سجّل دخولك':'ما عندك حساب؟ أنشئ واحداً';
+$('authPass').autocomplete=reg?'new-password':'current-password';
+$('authMsg').textContent='';
 }
 
-async function submitLock(){
-const inp=document.getElementById('lockInput');
-const btn=document.getElementById('lockBtn');
-const msg=document.getElementById('lockMsg');
-const pw=inp.value.trim();
-if(!pw)return;
-btn.disabled=true;
-msg.textContent='جاري التحقق...';
+function showAuth(msg){
+setMode(false);
+$('authMsg').textContent=msg||'';
+$('auth').hidden=false;
+toggleDrawer(false);
+}
+
+function setQuota(remaining,limit){
+const q=$('quota');
+if(limit)q.dataset.limit=limit;
+q.textContent='المتبقي اليوم: '+remaining+' من '+q.dataset.limit;
+q.classList.toggle('empty',remaining===0);
+q.hidden=!q.dataset.limit;
+}
+
+function enter(account){
+if(account.username!==user){
+user=account.username;
+localStorage.setItem(USER_KEY,user);
+input.value='';
+errorText='';
+state=loadState();
+save();
+render();
+}
+$('accountName').textContent=user;
+setQuota(account.remaining,account.limit);
+$('auth').hidden=true;
+}
+
+$('authSwitch').onclick=()=>setMode(!registering);
+
+$('authForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const btn=$('authSubmit');
+const msg=$('authMsg');
+if(btn.disabled)return;
+btn.disabled=$('authSwitch').disabled=true;
+msg.textContent='';
 try{
-const r=await fetch('/api/chat',{
+const r=await fetch(registering?'/api/register':'/api/login',{
 method:'POST',
-headers:{'content-type':'application/json','x-enkidu-key':pw,'x-check':'1'},
-body:'{}'
+headers:{'content-type':'application/json'},
+body:JSON.stringify({username:$('authUser').value,password:$('authPass').value})
 });
+const d=await r.json().catch(()=>({}));
 if(r.ok){
-localStorage.setItem(PASS_KEY,pw);
-lockEl.remove();
-lockEl=null;
-return;
-}
-if(r.status===401){
-msg.textContent='كلمة السر غلط';
-inp.value='';
+$('authForm').reset();
+enter(d);
 }else{
-msg.textContent='صار خطأ ('+r.status+')، حاول مرة ثانية';
+msg.textContent=(d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية';
 }
-}catch(e){
+}catch(err){
 msg.textContent='ما كدرت أتصل. تأكد من الإنترنت.';
 }
-btn.disabled=false;
+btn.disabled=$('authSwitch').disabled=false;
+});
+
+async function logout(){
+if(busy)return;
+try{
+const r=await fetch('/api/logout',{method:'POST'});
+if(!r.ok)throw new Error();
+}catch(e){
+alert('ما كدرت أسجّل الخروج. تأكد من الإنترنت وحاول مرة ثانية.');
+return;
+}
+localStorage.removeItem(USER_KEY);
+user='';
+input.value='';
+errorText='';
+state=emptyState();
+render();
+$('quota').hidden=true;
+showAuth();
+}
+
+async function checkSession(){
+if(!user){showAuth();return;}
+try{
+const r=await fetch('/api/me');
+if(r.ok)enter(await r.json());
+else if(r.status===401)showAuth();
+}catch(e){}
 }
 
 /* ---------- المحادثات ---------- */
@@ -70,9 +121,22 @@ function newChatObj(){
 return {id:uid(),title:'محادثة جديدة',messages:[],updated:Date.now()};
 }
 
+function emptyState(){
+const c=newChatObj();
+return {chats:[c],current:c.id};
+}
+
+// محادثات كل حساب محفوظة لوحدها على الجهاز
+function chatsKey(){return 'enkidu-chats:'+user;}
+
 function loadState(){
+if(!user)return emptyState();
+// المحادثات القديمة (قبل نظام الحسابات) تنتقل لأول حساب يسجّل دخوله
+const legacy=localStorage.getItem('enkidu-chats');
+if(legacy&&!localStorage.getItem(chatsKey()))localStorage.setItem(chatsKey(),legacy);
+localStorage.removeItem('enkidu-chats');
 let s=null;
-try{s=JSON.parse(localStorage.getItem('enkidu-chats')||'null');}catch(e){}
+try{s=JSON.parse(localStorage.getItem(chatsKey())||'null');}catch(e){}
 if(!s||!Array.isArray(s.chats)||!s.chats.length){
 s={chats:[],current:null};
 let old=[];
@@ -94,7 +158,7 @@ return s;
 let state=loadState();
 
 function save(){
-localStorage.setItem('enkidu-chats',JSON.stringify(state));
+if(user)localStorage.setItem(chatsKey(),JSON.stringify(state));
 }
 
 function cur(){
@@ -305,7 +369,7 @@ const c=cur();
 messages.innerHTML='';
 welcome.style.display=(c.messages.length||busy)?'none':'block';
 c.messages.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text,true));
-if(errorText)addBubble('err','⚠️ '+errorText);
+if(errorText)addBubble(/^[\u0600-\u06FF]/.test(errorText)?'err ar':'err','⚠️ '+errorText);
 messages.scrollTop=messages.scrollHeight;
 renderList();
 }
@@ -322,19 +386,22 @@ generationConfig:{maxOutputTokens:1024}
 
 const res=await fetch('/api/chat',{
 method:'POST',
-headers:{'content-type':'application/json','x-enkidu-key':getPass()},
+headers:{'content-type':'application/json'},
 body
 });
 
 if(res.status===401){
-localStorage.removeItem(PASS_KEY);
-showLock('كلمة السر غير صحيحة، اكتبها من جديد');
+showAuth('انتهت جلستك، سجّل دخولك من جديد');
 throw new Error('AUTH');
 }
 
+const left=res.headers.get('x-remaining');
+if(left!==null)setQuota(Number(left));
+
 if(!res.ok){
-let msg='unknown error';
-try{const d=await res.json();msg=(d.error&&d.error.message)||msg;}catch(e){}
+let msg='unknown error',code='';
+try{const d=await res.json();msg=(d.error&&d.error.message)||msg;code=d.error&&d.error.code;}catch(e){}
+if(code==='DAILY_LIMIT')throw new Error(msg);
 throw new Error('['+res.status+'] '+msg);
 }
 
@@ -366,7 +433,7 @@ async function sendMessage(){
 if(busy)return;
 const text=input.value.trim();
 if(!text)return;
-if(!getPass()){showLock();return;}
+if(!user){showAuth();return;}
 
 const c=cur();
 errorText='';
@@ -422,5 +489,7 @@ navigator.serviceWorker.register('/sw.js').catch(()=>{});
 });
 }
 
+localStorage.removeItem('enkidu-pass'); // كلمة السر المشتركة القديمة
+$('accountName').textContent=user;
 render();
-if(!getPass())showLock();
+checkSession();
