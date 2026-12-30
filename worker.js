@@ -16,13 +16,13 @@ return json({error:{message,code}},status,headers);
 
 /* ---------- قاعدة البيانات ----------
 الأعمدة المستخدمة:
-users: id (رقم تلقائي), username, password_hash, salt
+users: id (رقم تلقائي), username, pass_hash, salt
 usage: user_id, day, count  مع مفتاح فريد على (user_id, day) */
 
 const db={
 // يرجع null إذا كان الاسم محجوزاً
-createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,password_hash,salt) SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt).first(),
-userByName:(env,username)=>env.DB.prepare('SELECT id,username,password_hash,salt FROM users WHERE username=?1').bind(username).first(),
+createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt) SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt).first(),
+userByName:(env,username)=>env.DB.prepare('SELECT id,username,pass_hash,salt FROM users WHERE username=?1').bind(username).first(),
 userById:(env,id)=>env.DB.prepare('SELECT id,username FROM users WHERE id=?1').bind(id).first(),
 usedOn:async(env,id,day)=>{
 const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?2').bind(id,day).first();
@@ -121,7 +121,7 @@ async function login(request,env){
 const c=await readCredentials(request);
 if(!c)return fail(400,'البيانات غير صحيحة');
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
-if(!user||!sameText(await hashPassword(c.password,user.salt),user.password_hash))return fail(401,'اسم المستخدم أو كلمة السر غلط');
+if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'اسم المستخدم أو كلمة السر غلط');
 return account(env,user,await sessionCookie(env,user.id));
 }
 
