@@ -16,12 +16,12 @@ return json({error:{message,code}},status,headers);
 
 /* ---------- قاعدة البيانات ----------
 الأعمدة المستخدمة:
-users: id (رقم تلقائي), username, pass_hash, salt
+users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
 usage: user_id, day, count  مع مفتاح فريد على (user_id, day) */
 
 const db={
 // يرجع null إذا كان الاسم محجوزاً
-createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt) SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt).first(),
+createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt,Date.now()).first(),
 userByName:(env,username)=>env.DB.prepare('SELECT id,username,pass_hash,salt FROM users WHERE username=?1').bind(username).first(),
 userById:(env,id)=>env.DB.prepare('SELECT id,username FROM users WHERE id=?1').bind(id).first(),
 usedOn:async(env,id,day)=>{
