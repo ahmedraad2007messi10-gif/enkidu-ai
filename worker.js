@@ -4,6 +4,11 @@ const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
 const DAILY_LIMIT=10;
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
+const HOUR=3600*1000;
+const SIGNUPS_PER_IP=1; // كل ساعة
+const SIGNUPS_PER_DAY=50; // لكل الموقع
+const LOGIN_FAILS=5;
+const LOGIN_BLOCK=15*60*1000;
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
 
 function json(obj,status,headers){
@@ -17,7 +22,9 @@ return json({error:{message,code}},status,headers);
 /* ---------- قاعدة البيانات ----------
 الأعمدة المستخدمة:
 users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
-usage: user_id, day, count  مع مفتاح فريد على (user_id, day) */
+usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
+rate_limits: bucket, count, expires_at (بالميلي ثانية). أمر إنشائه:
+CREATE TABLE IF NOT EXISTS rate_limits (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL); */
 
 const db={
 // يرجع null إذا كان الاسم محجوزاً
@@ -30,7 +37,22 @@ return r?r.count:0;
 },
 // يحجز رسالة بعملية واحدة، ويرجع null إذا خلص الحد اليومي
 takeMessage:(env,id,day)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,DAILY_LIMIT).first(),
-returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run()
+returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run(),
+// يحذف العدادات المنتهية ثم يحجز محاولة بعملية واحدة، ويرجع false إذا وصل العداد للحد
+takeLimit:async(env,bucket,limit,duration)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<=?1').bind(now),
+env.DB.prepare('INSERT INTO rate_limits (bucket,count,expires_at) VALUES (?1,1,?2) ON CONFLICT (bucket) DO UPDATE SET count=count+1,expires_at=excluded.expires_at WHERE count<?3 RETURNING count').bind(bucket,now+duration,limit)
+]);
+return r[1].results.length>0;
+},
+returnLimit:(env,bucket)=>env.DB.prepare('UPDATE rate_limits SET count=count-1 WHERE bucket=?1 AND count>0').bind(bucket).run(),
+clearLimit:(env,bucket)=>env.DB.prepare('DELETE FROM rate_limits WHERE bucket=?1').bind(bucket).run(),
+limitEnds:async(env,bucket)=>{
+const r=await env.DB.prepare('SELECT expires_at FROM rate_limits WHERE bucket=?1').bind(bucket).first();
+return r?r.expires_at:0;
+}
 };
 
 // اليوم حسب توقيت بغداد (UTC+3)
@@ -89,6 +111,33 @@ if(!(data.exp>Date.now()))return null;
 return db.userById(env,data.id);
 }
 
+/* ---------- حدود الحماية ---------- */
+
+// عنوان الزائر من Cloudflare. في IPv6 نستخدم أول 64 بت لأن المشترك الواحد يملكها كلها
+function clientIp(request){
+const ip=request.headers.get('cf-connecting-ip')||'unknown';
+if(!ip.includes(':'))return ip;
+const [head,tail]=ip.toLowerCase().split('::');
+const groups=head?head.split(':'):[];
+if(tail!==undefined){
+const end=tail?tail.split(':'):[];
+while(groups.length+end.length<8)groups.push('0');
+groups.push(...end);
+}
+return groups.slice(0,4).map(g=>g.replace(/^0+(?=.)/,'')).join(':')+'::/64';
+}
+
+function minutesText(n){
+if(n===1)return 'دقيقة واحدة';
+if(n===2)return 'دقيقتين';
+return n+(n<=10?' دقائق':' دقيقة');
+}
+
+async function blocked(env,bucket,message,code){
+const seconds=Math.max(1,Math.ceil((await db.limitEnds(env,bucket)-Date.now())/1000));
+return fail(429,message+minutesText(Math.ceil(seconds/60))+'.',code,{'retry-after':String(seconds)});
+}
+
 /* ---------- الحسابات ---------- */
 
 async function readCredentials(request){
@@ -109,10 +158,28 @@ return json({username:user.username,remaining:Math.max(0,DAILY_LIMIT-used),limit
 async function register(request,env){
 const c=await readCredentials(request);
 if(!c)return fail(400,'البيانات غير صحيحة');
-if(!/^[\p{L}\p{N}_.-]{3,20}$/u.test(c.username))return fail(400,'اسم المستخدم لازم يكون من 3 إلى 20 حرفاً أو رقماً، بدون فراغات');
+if(!/^[a-z0-9_]{3,20}$/.test(c.username))return fail(400,'اسم المستخدم لازم يكون من 3 إلى 20 حرف: حروف إنجليزية وأرقام و _ فقط');
 if(c.password.length<8||c.password.length>128)return fail(400,'كلمة السر لازم تكون 8 أحرف على الأقل (وبحد أقصى 128)');
 const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
-const user=await db.createUser(env,c.username,await hashPassword(c.password,salt),salt);
+const hash=await hashPassword(c.password,salt);
+
+const ipBucket='signup:ip:'+clientIp(request);
+const dayBucket='signup:day:'+today();
+if(!await db.takeLimit(env,ipBucket,SIGNUPS_PER_IP,HOUR))return blocked(env,ipBucket,'تم إنشاء حساب جديد من شبكتك قبل قليل. حاول مرة ثانية بعد ','SIGNUP_LIMIT');
+if(!await db.takeLimit(env,dayBucket,SIGNUPS_PER_DAY,24*HOUR)){
+await db.returnLimit(env,ipBucket);
+return fail(429,'وصلنا الحد الأقصى للحسابات الجديدة اليوم. ارجع باچر وحاول مرة ثانية.','SIGNUP_LIMIT');
+}
+let user=null;
+try{
+user=await db.createUser(env,c.username,hash,salt);
+}finally{
+// المحاولة اللي ما أنشأت حساباً ما تنحسب
+if(!user){
+await db.returnLimit(env,ipBucket);
+await db.returnLimit(env,dayBucket);
+}
+}
 if(!user)return fail(409,'اسم المستخدم محجوز، اختر اسماً آخر');
 return account(env,user,await sessionCookie(env,user.id));
 }
@@ -120,8 +187,23 @@ return account(env,user,await sessionCookie(env,user.id));
 async function login(request,env){
 const c=await readCredentials(request);
 if(!c)return fail(400,'البيانات غير صحيحة');
+
+// نحجز المحاولة قبل فحص كلمة السر حتى ما تتجاوز الطلبات المتزامنة الحد
+const message='محاولات دخول غلط كثيرة. لحماية الحسابات توقف الدخول مؤقتاً، حاول مرة ثانية بعد ';
+const ipBucket='login:ip:'+clientIp(request);
+const userBucket='login:user:'+c.username.slice(0,40);
+if(!await db.takeLimit(env,ipBucket,LOGIN_FAILS,LOGIN_BLOCK))return blocked(env,ipBucket,message,'LOGIN_BLOCKED');
+if(!await db.takeLimit(env,userBucket,LOGIN_FAILS,LOGIN_BLOCK)){
+await db.returnLimit(env,ipBucket);
+return blocked(env,userBucket,message,'LOGIN_BLOCKED');
+}
+
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
 if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'اسم المستخدم أو كلمة السر غلط');
+// الدخول الصحيح يصفّر عداد الاسم، أما عداد الـ IP فنرجّع له هذه المحاولة فقط
+// حتى ما يقدر أحد يصفّره بالدخول لحسابه الخاص بين محاولات التخمين
+await db.clearLimit(env,userBucket);
+await db.returnLimit(env,ipBucket);
 return account(env,user,await sessionCookie(env,user.id));
 }
 
