@@ -179,7 +179,8 @@ const isMe=url.pathname==='/api/me';
 if(!isMe&&!Object.hasOwn(POST,url.pathname))return env.ASSETS.fetch(request);
 if(request.method!==(isMe?'GET':'POST'))return fail(405,'Method not allowed');
 if(!isMe&&request.headers.get('origin')!==url.origin)return fail(403,'Forbidden');
-if(!env.DB||!env.SESSION_SECRET)return fail(500,'إعداد الخادم غير مكتمل (DB أو SESSION_SECRET ناقص)');
+const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
+if(missing.length)return fail(500,'إعداد الخادم غير مكتمل. الناقص: '+missing.join(' و '));
 try{
 if(!isMe)return await POST[url.pathname](request,env);
 const user=await sessionUser(request,env);
