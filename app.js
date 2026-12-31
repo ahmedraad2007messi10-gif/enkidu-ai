@@ -32,6 +32,7 @@ setMode(false);
 $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
 if(location.hash==='#profile')closeProfile();
+clearFriends();
 toggleDrawer(false);
 }
 
@@ -56,6 +57,8 @@ render();
 setProfile(account.profile);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
+// يكمل فتح الصفحة التي طلبت تسجيل الدخول
+if(location.hash&&$('profile').hidden&&$('friends').hidden)openFromLink();
 }
 
 $('authSwitch').onclick=()=>setMode(!registering);
@@ -120,12 +123,14 @@ else if(r.status===401)showAuth();
 const NO_NAME='عضو بدون اسم';
 let profile=null;
 let profileRequest=0;
+let backToFriends=false;
 
 function drawAvatar(el,p){
 el.textContent='';
 const name=(p&&p.display_name)||'';
 if(p&&p.avatar){
 const img=document.createElement('img');
+img.loading='lazy';
 img.src=p.avatar;
 img.alt='';
 el.appendChild(img);
@@ -155,11 +160,13 @@ $('pLevel').textContent='المستوى '+p.level;
 $('pRank').textContent=p.rank;
 $('pBio').textContent=p.bio||(own?'ما كتبت نبذة بعد.':'');
 $('pOwn').hidden=!own;
+$('pFriend').hidden=true;
 if(own){
 $('pBar').setAttribute('aria-valuemax',p.level_need);
 $('pBar').setAttribute('aria-valuenow',p.level_xp);
 $('pBar').firstElementChild.style.width=(p.level_xp/p.level_need*100)+'%';
 $('pXp').textContent='باقي '+(p.level_need-p.level_xp)+' XP للمستوى '+(p.level+1)+' (مجموعك '+p.xp+' XP)';
+$('pPublicId').textContent=p.public_id;
 }
 $('profileView').hidden=false;
 }
@@ -176,16 +183,26 @@ $('profileForm').hidden=false;
 }
 
 function closeProfile(){
-history.replaceState(null,'',location.pathname);
+const back=backToFriends&&location.hash.startsWith('#u/')?'#friends':'';
+history.replaceState(null,'',location.pathname+back);
 openFromLink();
 }
 
-// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم
+// #profile = ملفي، و #friends = الأصدقاء، و #u/xxxx = الصفحة العامة لأي مستخدم
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
+const friends=location.hash==='#friends';
+if(!other)backToFriends=friends;
 $('profile').hidden=!own&&!other;
+$('friends').hidden=!friends;
+if(friends){
+if(!user){showAuth();return;}
+toggleDrawer(false);
+loadFriends();
+return;
+}
 if(!own&&!other)return;
 if(own&&!user){showAuth();return;}
 toggleDrawer(false);
@@ -197,6 +214,7 @@ const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
 if(ticket!==profileRequest)return;
 if(own)setProfile(p);
 showProfile(p,own);
+if(other)await loadFriendButton(other[1],ticket);
 }catch(e){
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
@@ -211,7 +229,7 @@ throw new Error('ما كدرت أتصل. تأكد من الإنترنت.');
 }
 const d=await r.json().catch(()=>({}));
 if(r.status===401)showAuth('انتهت جلستك، سجّل دخولك من جديد');
-if(!r.ok)throw new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية');
+if(!r.ok)throw Object.assign(new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية'),{status:r.status});
 return d;
 }
 
@@ -293,6 +311,224 @@ body:JSON.stringify({display_name:$('eName').value,bio:$('eBio').value})
 $('shareProfile').onclick=e=>copyText(location.origin+'/#u/'+profile.public_id,e.target);
 
 window.addEventListener('hashchange',openFromLink);
+
+/* ---------- الأصدقاء ---------- */
+
+const EMPTY_FRIENDS={
+friends:'ما عندك أصدقاء بعد. ابحث عن شخص وأرسل له طلب صداقة.',
+incoming:'ما عندك طلبات واردة.',
+outgoing:'ما عندك طلبات مرسلة.'
+};
+// أزرار كل حالة: [النص، العملية]. الزر بدون عملية يعرض الحالة فقط
+const FRIEND_BUTTONS={
+none:[['إضافة صديق','add']],
+outgoing:[['تم الإرسال ✓'],['إلغاء الطلب','cancel']],
+incoming:[['قبول طلب الصداقة','accept'],['رفض الطلب','reject']],
+friends:[['أصدقاء ✓'],['حذف الصديق','remove']]
+};
+let friendLists=null;
+let friendTab='friends';
+let friendsRequest=0;
+let searchRequest=0;
+
+function sendFriendAction(id,action){
+return profileApi('/api/friends',{
+method:'POST',
+headers:{'content-type':'application/json'},
+body:JSON.stringify({id,action})
+});
+}
+
+function confirmFriendAction(action){
+return action!=='remove'||confirm('تحذف هذا الصديق؟');
+}
+
+function showText(el,text){
+el.textContent=text;
+el.hidden=!text;
+}
+
+// يمسح بيانات الحساب السابق ويخفي الصفحة
+function clearFriends(){
+friendsRequest++;
+searchRequest++;
+friendLists=null;
+friendTab='friends';
+$('friends').hidden=true;
+$('searchForm').reset();
+$('searchSubmit').disabled=false;
+$('searchResults').textContent='';
+showText($('searchMsg'),'');
+showText($('friendsMsg'),'');
+drawFriends();
+}
+
+function personRow(p,actions){
+const row=document.createElement('div');
+row.className='person';
+const link=document.createElement('a');
+link.href='#u/'+p.public_id;
+const avatar=document.createElement('span');
+avatar.className='avatar';
+drawAvatar(avatar,p);
+const who=document.createElement('span');
+who.className='who';
+const line=document.createElement('span');
+line.className='nameline';
+const name=document.createElement('span');
+name.className='pname';
+name.dir='auto';
+name.textContent=p.display_name||NO_NAME;
+const level=document.createElement('span');
+level.className='level';
+level.textContent='المستوى '+p.level;
+const rank=document.createElement('small');
+rank.textContent=p.rank;
+line.append(name,level);
+who.append(line,rank);
+link.append(avatar,who);
+row.appendChild(link);
+actions.forEach(([text,action])=>{
+const b=document.createElement('button');
+b.className=action==='accept'?'act main':'act';
+b.textContent=text;
+b.onclick=()=>changeFromList(p.public_id,action);
+row.appendChild(b);
+});
+return row;
+}
+
+function drawFriends(){
+const titles={friends:'أصدقائي',incoming:'طلبات واردة',outgoing:'طلبات مرسلة'};
+const actions={friends:[['حذف','remove']],incoming:[['قبول','accept'],['رفض','reject']],outgoing:[['إلغاء','cancel']]};
+for(const tab in titles){
+const b=$('tab-'+tab);
+const count=friendLists?friendLists[tab].length:0;
+b.textContent=titles[tab]+(count?' ('+count+')':'');
+b.setAttribute('aria-selected',tab===friendTab);
+}
+const list=$('friendList');
+list.setAttribute('aria-labelledby','tab-'+friendTab);
+list.textContent='';
+if(!friendLists)return;
+const people=friendLists[friendTab];
+if(people.length)list.append(...people.map(p=>personRow(p,actions[friendTab])));
+else{
+const empty=document.createElement('p');
+empty.textContent=EMPTY_FRIENDS[friendTab];
+list.appendChild(empty);
+}
+}
+
+async function loadFriends(message){
+const ticket=++friendsRequest;
+showText($('friendsMsg'),message||(friendLists?'':'جاري التحميل...'));
+try{
+const lists=await profileApi('/api/friends');
+if(ticket!==friendsRequest)return;
+friendLists=lists;
+showText($('friendsMsg'),message||'');
+drawFriends();
+}catch(e){
+if(ticket===friendsRequest)showText($('friendsMsg'),message||e.message);
+}
+}
+
+async function changeFromList(id,action){
+if(!confirmFriendAction(action))return;
+const ticket=++friendsRequest;
+$('friendList').querySelectorAll('button').forEach(b=>{b.disabled=true;});
+let message='';
+try{
+await sendFriendAction(id,action);
+}catch(e){
+message=e.message;
+}
+if(ticket!==friendsRequest)return;
+drawFriends(); // يرجّع الأزرار حتى لو فشل التحديث
+await loadFriends(message);
+}
+
+for(const tab of ['friends','incoming','outgoing'])$('tab-'+tab).onclick=()=>{
+friendTab=tab;
+drawFriends();
+};
+
+$('searchForm').addEventListener('submit',async e=>{
+e.preventDefault();
+if($('searchSubmit').disabled)return;
+const ticket=++searchRequest;
+const text=$('searchText').value.trim();
+const link=text.match(/#u\/([0-9a-f]{16})$/); // يقبل لصق رابط الملف العام كاملاً
+$('searchSubmit').disabled=true;
+$('searchResults').textContent='';
+showText($('searchMsg'),'جاري البحث...');
+try{
+const d=await profileApi('/api/users/search?q='+encodeURIComponent(link?link[1]:text));
+if(ticket!==searchRequest)return;
+showText($('searchMsg'),d.users.length?'':'ما لقينا أحد بهذا الاسم أو المعرّف.');
+$('searchResults').append(...d.users.map(p=>personRow(p,[])));
+}catch(err){
+if(ticket===searchRequest)showText($('searchMsg'),err.message);
+}
+if(ticket===searchRequest)$('searchSubmit').disabled=false;
+});
+
+$('searchText').addEventListener('input',e=>{
+if(e.target.value)return;
+searchRequest++;
+$('searchSubmit').disabled=false;
+$('searchResults').textContent='';
+showText($('searchMsg'),'');
+});
+
+function drawFriendButton(id,state,ticket){
+const buttons=FRIEND_BUTTONS[state];
+$('pFriend').hidden=!buttons;
+if(!buttons)return;
+[$('friendMain'),$('friendOther')].forEach((b,i)=>{
+const [text,action]=buttons[i]||[];
+b.hidden=!text;
+b.textContent=text||'';
+b.disabled=!action;
+b.onclick=()=>changeFromProfile(id,action,ticket);
+});
+}
+
+// الزائر بدون حساب يشوف زر الإضافة، والضغط عليه يطلب تسجيل الدخول
+async function loadFriendButton(id,ticket){
+let state='none';
+if(user){
+try{
+state=(await profileApi('/api/friends/status?id='+id)).state;
+}catch(e){
+if(e.status!==401)throw e;
+}
+}
+if(ticket===profileRequest)drawFriendButton(id,state,ticket);
+}
+
+async function changeFromProfile(id,action,ticket){
+if(!user){
+$('profile').hidden=true;
+showAuth('سجّل دخولك حتى تضيف أصدقاء');
+return;
+}
+if(!confirmFriendAction(action))return;
+$('friendMain').disabled=$('friendOther').disabled=true;
+$('profileMsg').textContent='';
+try{
+const d=await sendFriendAction(id,action);
+if(ticket===profileRequest)drawFriendButton(id,d.state,ticket);
+}catch(e){
+if(ticket!==profileRequest)return;
+if(e.status===401){$('profile').hidden=true;return;}
+$('profileMsg').textContent=e.message;
+await loadFriendButton(id,ticket).catch(()=>{
+if(ticket===profileRequest)$('friendMain').disabled=$('friendOther').disabled=false;
+});
+}
+}
 
 /* ---------- المحادثات ---------- */
 
@@ -664,7 +900,7 @@ sendMessage();
 
 document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
-if(!$('profile').hidden)closeProfile();
+if(!$('profile').hidden||!$('friends').hidden)closeProfile();
 else toggleDrawer(false);
 });
 

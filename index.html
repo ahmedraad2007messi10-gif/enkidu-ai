@@ -29,6 +29,7 @@
 <div id="chatList"></div>
 <div class="dfoot">
 <button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
+<a id="openFriends" href="#friends">👥 الأصدقاء</a>
 <div class="account">
 <a id="openProfile" href="#profile">
 <span id="accountAvatar" class="avatar"></span>
@@ -81,11 +82,16 @@
 <div class="nameline"><strong id="pName" dir="auto"></strong><span id="pLevel" class="level"></span></div>
 <span id="pRank" class="rank" dir="auto"></span>
 <p id="pBio" dir="auto"></p>
+<div id="pFriend" hidden>
+<button id="friendMain" class="primary"></button>
+<button id="friendOther" class="secondary"></button>
+</div>
 <div id="pOwn">
 <div id="pBar" role="progressbar" aria-label="التقدم للمستوى التالي" aria-valuemin="0"><div></div></div>
 <small id="pXp"></small>
 <button id="editProfile" class="primary" onclick="editProfile(true)">تعديل</button>
 <button id="shareProfile" class="secondary">نسخ رابط ملفي العام</button>
+<small>معرّفك العام: <bdi id="pPublicId" dir="ltr"></bdi></small>
 </div>
 </div>
 <form id="profileForm" class="pcard" hidden>
@@ -99,10 +105,32 @@
 <input id="eName" type="text" dir="auto" minlength="2" maxlength="30" autocomplete="nickname" required>
 <label for="eBio">نبذة</label>
 <textarea id="eBio" dir="auto" rows="4" maxlength="160"></textarea>
-<small>الاسم والنبذة والصورة والمستوى والرتبة يراها أي شخص عنده رابط ملفك.</small>
+<small>الاسم والنبذة والصورة والمستوى والرتبة يراها أي شخص عنده رابط ملفك، ويقدر أي عضو يلقاك بالبحث عن اسم العرض.</small>
 <button id="saveProfile" class="primary" type="submit">حفظ</button>
 <button class="secondary" type="button" onclick="editProfile(false)">رجوع</button>
 </form>
+</section>
+
+<section id="friends" aria-labelledby="friendsTitle" hidden>
+<div class="phead">
+<span id="friendsTitle">الأصدقاء</span>
+<button class="close" onclick="closeProfile()" aria-label="إغلاق">✕</button>
+</div>
+<div class="fbody">
+<form id="searchForm">
+<input id="searchText" type="search" dir="auto" maxlength="100" autocomplete="off" placeholder="ابحث بالاسم أو المعرّف العام" aria-label="ابحث بالاسم أو المعرّف العام" required>
+<button id="searchSubmit" type="submit">بحث</button>
+</form>
+<div id="searchMsg" role="status" hidden></div>
+<div id="searchResults"></div>
+<div id="friendTabs" role="tablist">
+<button id="tab-friends" type="button" role="tab" aria-controls="friendList">أصدقائي</button>
+<button id="tab-incoming" type="button" role="tab" aria-controls="friendList">طلبات واردة</button>
+<button id="tab-outgoing" type="button" role="tab" aria-controls="friendList">طلبات مرسلة</button>
+</div>
+<div id="friendsMsg" role="status" hidden></div>
+<div id="friendList" role="tabpanel"></div>
+</div>
 </section>
 
 <script src="app.js"></script>

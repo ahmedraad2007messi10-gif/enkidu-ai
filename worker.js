@@ -8,6 +8,8 @@ const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Clo
 const XP_PER_MESSAGE=10;
 const AVATAR_SIZE=256;
 const AVATAR_MAX=100*1024;
+const FRIEND_REQUESTS_PER_DAY=20;
+const MAX_FRIENDS=500;
 
 function json(obj,status,headers){
 return new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store',...headers}});
@@ -266,6 +268,129 @@ return new Response(new Uint8Array(row.avatar),{headers:{
 }});
 }
 
+/* ---------- الأصدقاء ----------
+جدول friendships: التفاصيل في migrations/0002_friendships.sql
+عداد الطلبات اليومي محفوظ في usage بمفتاح day='friends:التاريخ'، منفصل عن عداد الرسائل،
+حتى ما يرجع الرصيد إذا أُلغي الطلب أو رُفض */
+
+const PAIR='min(requester_id,addressee_id)=min(?1,?2) AND max(requester_id,addressee_id)=max(?1,?2)';
+
+function friendCount(param){
+return "(SELECT COUNT(*) FROM friendships WHERE status='accepted' AND (requester_id="+param+' OR addressee_id='+param+'))';
+}
+
+// توحيد الحروف المتشابهة حتى البحث عن "احمد" يلقى "أحمد"
+function foldSql(value){
+return [['أ','ا'],['إ','ا'],['آ','ا'],['ة','ه'],['ى','ي']].reduce((sql,[from,to])=>"replace("+sql+",'"+from+"','"+to+"')",'lower('+value+')');
+}
+
+// في كل العمليات: ?1 = صاحب الطلب الحالي، ?2 = الطرف الآخر
+const friendsDb={
+userId:async(env,publicId)=>{
+const r=await env.DB.prepare('SELECT user_id FROM profiles WHERE public_id=?1').bind(publicId).first();
+return r?r.user_id:null;
+},
+// ينفّذ التعديلات (إن وجدت) ويرجع العلاقة بعدها، كلها بعملية واحدة
+relation:async(env,me,other,changes=[])=>{
+const row=(await env.DB.batch([
+...changes,
+env.DB.prepare('SELECT (SELECT status FROM friendships WHERE '+PAIR+') AS status,(SELECT requester_id FROM friendships WHERE '+PAIR+') AS requester_id,'+friendCount('?1')+' AS my_friends').bind(me,other)
+])).pop().results[0];
+let state='none';
+if(me===other)state='self';
+else if(row.status==='accepted')state='friends';
+else if(row.status)state=row.requester_id===me?'outgoing':'incoming';
+return {state,full:row.my_friends>=MAX_FRIENDS};
+},
+// كل الشروط داخل الإضافة نفسها حتى ما تتجاوزها الطلبات المتزامنة
+add:(env,me,other)=>{
+const id=crypto.randomUUID();
+const day='friends:'+today();
+return friendsDb.relation(env,me,other,[
+env.DB.prepare('INSERT INTO profiles (user_id) VALUES (?1) ON CONFLICT (user_id) DO NOTHING').bind(me),
+env.DB.prepare("INSERT INTO friendships (id,requester_id,addressee_id,status,created_at) SELECT ?3,?1,?2,'pending',?4 WHERE ?1<>?2 AND NOT EXISTS (SELECT 1 FROM friendships WHERE "+PAIR+') AND '+friendCount('?1')+'<?5 AND COALESCE((SELECT count FROM usage WHERE user_id=?1 AND day=?6),0)<?7').bind(me,other,id,Date.now(),MAX_FRIENDS,day,FRIEND_REQUESTS_PER_DAY),
+env.DB.prepare('INSERT INTO usage (user_id,day,count) SELECT ?1,?2,1 WHERE EXISTS (SELECT 1 FROM friendships WHERE id=?3) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1').bind(me,day,id)
+]);
+},
+accept:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("UPDATE friendships SET status='accepted' WHERE requester_id=?2 AND addressee_id=?1 AND status='pending' AND "+friendCount('?1')+'<?3 AND '+friendCount('?2')+'<?3').bind(me,other,MAX_FRIENDS)
+]),
+reject:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("DELETE FROM friendships WHERE requester_id=?2 AND addressee_id=?1 AND status='pending'").bind(me,other)
+]),
+cancel:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("DELETE FROM friendships WHERE requester_id=?1 AND addressee_id=?2 AND status='pending'").bind(me,other)
+]),
+remove:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare('DELETE FROM friendships WHERE '+PAIR+" AND status='accepted'").bind(me,other)
+]),
+lists:async(env,me)=>{
+const list=(join,where,order)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM friendships f JOIN profiles p ON p.user_id='+join+' WHERE '+where+' ORDER BY '+order+' LIMIT 500').bind(me);
+const r=await env.DB.batch([
+list('CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END',"f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1)",'p.display_name IS NULL,p.display_name'),
+list('f.requester_id',"f.status='pending' AND f.addressee_id=?1",'f.created_at DESC'),
+list('f.addressee_id',"f.status='pending' AND f.requester_id=?1",'f.created_at DESC')
+]);
+return r.map(x=>x.results);
+},
+search:async(env,me,text)=>(await env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE user_id<>?1 AND (public_id=lower(?2) OR instr('+foldSql('display_name')+','+foldSql('?2')+')>0) ORDER BY public_id=lower(?2) DESC,length(display_name),display_name LIMIT 20').bind(me,text).all()).results
+};
+
+// نفس معلومات الصفحة العامة مع المعرّف العام، بدون اسم المستخدم ولا رقمه
+function personView(p){
+return {...publicView(p),public_id:p.public_id};
+}
+
+async function getFriends(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const [friends,incoming,outgoing]=await friendsDb.lists(env,user.id);
+return json({friends:friends.map(personView),incoming:incoming.map(personView),outgoing:outgoing.map(personView)},200);
+}
+
+async function friendStatus(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+const other=id&&await friendsDb.userId(env,id);
+if(!other)return fail(404,'هذا المستخدم غير موجود');
+return json({state:(await friendsDb.relation(env,user.id,other)).state},200);
+}
+
+async function searchUsers(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const q=cleanText(new URL(request.url).searchParams.get('q')||'').replace(/\s+/g,' ').trim();
+const length=[...q].length;
+if(length<2||length>30)return fail(400,'اكتب من 2 إلى 30 حرفاً للبحث');
+return json({users:(await friendsDb.search(env,user.id,q)).map(personView)},200);
+}
+
+// الحالة المتوقعة بعد نجاح كل عملية
+const FRIEND_ACTIONS={add:'outgoing',accept:'friends',reject:'none',cancel:'none',remove:'none'};
+
+async function changeFriend(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const text=await request.text();
+let d=null;
+try{if(text.length<=500)d=JSON.parse(text);}catch(e){}
+if(!d||typeof d.id!=='string'||!/^[0-9a-f]{16}$/.test(d.id)||typeof d.action!=='string'||!Object.hasOwn(FRIEND_ACTIONS,d.action))return fail(400,'البيانات غير صحيحة');
+const other=await friendsDb.userId(env,d.id);
+if(!other)return fail(404,'هذا المستخدم غير موجود');
+if(other===user.id)return fail(400,'ما تقدر تضيف نفسك');
+
+const {state,full}=await friendsDb[d.action](env,user.id,other);
+if(state===FRIEND_ACTIONS[d.action])return json({state},200);
+if(d.action==='add'&&state==='none'){
+if(full)return fail(409,'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')','FRIENDS_FULL');
+return fail(429,'وصلت حد طلبات الصداقة لليوم ('+FRIEND_REQUESTS_PER_DAY+' طلب). ارجع باچر وحاول مرة ثانية.','FRIEND_REQUEST_LIMIT');
+}
+if(d.action==='add'&&state==='incoming')return fail(409,'هذا المستخدم أرسل لك طلب صداقة، تقدر تقبله');
+if(d.action==='accept'&&state==='incoming')return fail(409,full?'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')':'هذا المستخدم وصل الحد الأقصى للأصدقاء','FRIENDS_FULL');
+return fail(409,'تغيّرت حالة الصداقة، راجع الحالة الجديدة');
+}
+
 /* ---------- المحادثة ---------- */
 
 async function chat(request,env){
@@ -324,7 +449,10 @@ const ROUTES={
 '/api/profile':{GET:getProfile,POST:updateProfile},
 '/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
 '/api/public-profile':{GET:getPublicProfile},
-'/api/avatar':{GET:getAvatar}
+'/api/avatar':{GET:getAvatar},
+'/api/friends':{GET:getFriends,POST:changeFriend},
+'/api/friends/status':{GET:friendStatus},
+'/api/users/search':{GET:searchUsers}
 };
 
 export default {
