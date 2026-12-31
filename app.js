@@ -1,4 +1,7 @@
-const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل.';
+const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل. '+
+'إذا طلب المستخدم لعبة أو صفحة أو تطبيقاً، فاكتب ملف HTML واحداً كاملاً داخل كتلة ```html تبدأ بـ <!DOCTYPE html> وتنتهي بـ </html>، وفيه كل CSS وJavaScript، بدون أي مكتبات أو صور أو خطوط أو روابط خارجية، وبدون localStorage أو cookies أو alert أو prompt أو confirm، ويعمل باللمس وبلوحة المفاتيح وعلى شاشة الهاتف. '+
+'إذا طلب رسماً أو شعاراً أو أيقونة، فاكتب SVG واحداً كاملاً داخل كتلة ```svg يبدأ بـ <svg وفيه xmlns وviewBox وينتهي بـ </svg>. '+
+'اجعل الكود مضغوطاً وقصيراً قدر الإمكان حتى يكتمل في رد واحد، ولا تترك أي جزء ناقص، واجعل الشرح خارج الكتلة جملة أو جملتين. وعند تعديل عمل سابق اكتب الملف كاملاً من جديد.';
 const USER_KEY='enkidu-user';
 
 const input=document.getElementById('input');
@@ -33,6 +36,13 @@ $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
 if(location.hash==='#profile')closeProfile();
 toggleDrawer(false);
+}
+
+// يعرض شاشة الدخول فوق الصفحة المفتوحة، وبعد الدخول نرجع لنفس الصفحة
+function askLogin(msg){
+showAuth(msg);
+closePublish();
+$('profile').hidden=$('posts').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -77,6 +87,7 @@ const d=await r.json().catch(()=>({}));
 if(r.ok){
 $('authForm').reset();
 enter(d);
+openFromLink();
 }else{
 msg.textContent=(d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية';
 }
@@ -180,11 +191,14 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم
+// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
+closePlayer();
+closePublish();
+openPosts(ticket);
 $('profile').hidden=!own&&!other;
 if(!own&&!other)return;
 if(own&&!user){showAuth();return;}
@@ -197,6 +211,7 @@ const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
 if(ticket!==profileRequest)return;
 if(own)setProfile(p);
 showProfile(p,own);
+listPosts($('pPosts'),own?p.public_id:other[1],ticket,own?'ما نشرت أي عمل بعد.':'لا توجد أعمال منشورة.');
 }catch(e){
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
@@ -210,7 +225,7 @@ r=await fetch(url,options);
 throw new Error('ما كدرت أتصل. تأكد من الإنترنت.');
 }
 const d=await r.json().catch(()=>({}));
-if(r.status===401)showAuth('انتهت جلستك، سجّل دخولك من جديد');
+if(r.status===401)askLogin(user?'انتهت جلستك، سجّل دخولك من جديد':'سجّل دخولك أولاً');
 if(!r.ok)throw new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية');
 return d;
 }
@@ -293,6 +308,361 @@ body:JSON.stringify({display_name:$('eName').value,bio:$('eBio').value})
 $('shareProfile').onclick=e=>copyText(location.origin+'/#u/'+profile.public_id,e.target);
 
 window.addEventListener('hashchange',openFromLink);
+
+/* ---------- المنشورات ---------- */
+
+const ICONS={html:'🎮',svg:'🎨',markdown:'📄'};
+const TYPES={html:'لعبة / صفحة',svg:'رسم',markdown:'مستند'};
+const VISIBILITY={public:'عام',friends:'أصدقاء فقط',private:'خاص'};
+const WORK_MAX=200*1024;
+let post=null;
+let pending=null;
+let backTo='#posts';
+
+function el(tag,cls,text){
+const e=document.createElement(tag);
+if(cls)e.className=cls;
+if(text!==undefined)e.textContent=text;
+return e;
+}
+
+function when(ms){return new Date(ms).toLocaleString('ar-IQ',{dateStyle:'medium',timeStyle:'short'});}
+
+function fillAuthor(a,p){
+const pic=el('span','avatar');
+drawAvatar(pic,p);
+const name=el('span','',p.display_name||NO_NAME);
+name.dir='auto';
+a.replaceChildren(pic,name);
+if(p.public_id)a.href='#u/'+p.public_id;
+else a.removeAttribute('href');
+return a;
+}
+
+function tile(p){
+const a=el('a','tile '+p.type,ICONS[p.type]);
+a.href='#post/'+p.id;
+a.setAttribute('aria-label',p.title);
+return a;
+}
+
+function gridItem(p){
+const a=tile(p);
+const t=el('span','',(p.visibility==='public'?'':'🔒 ')+p.title);
+t.dir='auto';
+a.appendChild(t);
+return a;
+}
+
+function feedCard(p){
+const card=el('div','card');
+const text=el('a','cardtext');
+text.href='#post/'+p.id;
+const title=el('strong','',p.title);
+title.dir='auto';
+text.appendChild(title);
+if(p.description){
+const d=el('p','desc',p.description);
+d.dir='auto';
+text.appendChild(d);
+}
+text.appendChild(el('small','','❤️ '+p.likes+' · 💬 '+p.comments+' · '+when(p.created_at)));
+card.append(fillAuthor(el('a','author'),p.author),tile(p),text);
+return card;
+}
+
+// يعرض أحدث الأعمال: للكل، أو لمستخدم واحد إذا انعطى author
+async function listPosts(box,author,ticket,empty){
+box.replaceChildren(el('p','','جاري التحميل...'));
+let next=null;
+const load=async()=>{
+const q=new URLSearchParams();
+if(author)q.set('author',author);
+if(next)q.set('before',next);
+const d=await profileApi('/api/posts?'+q);
+if(ticket!==profileRequest)return;
+box.lastChild.remove(); // رسالة التحميل أو زر المزيد
+box.append(...d.posts.map(author?gridItem:feedCard));
+next=d.next;
+if(next){
+const more=el('button','secondary','عرض المزيد');
+more.onclick=()=>{
+more.disabled=true;
+load().catch(e=>{more.disabled=false;more.textContent=e.message+' اضغط للمحاولة.';});
+};
+box.appendChild(more);
+}else if(!box.children.length)box.appendChild(el('p','',empty));
+};
+try{
+await load();
+}catch(e){
+if(ticket===profileRequest)box.replaceChildren(el('p','',e.message));
+}
+}
+
+async function openPosts(ticket){
+const one=location.hash.match(/^#post\/([0-9a-f]{16})$/);
+const all=location.hash==='#posts';
+$('posts').hidden=!one&&!all;
+if(!one){
+post=null;
+if(/^#(posts|profile|u\/.+)$/.test(location.hash))backTo=location.hash;
+}
+if(!one&&!all)return;
+toggleDrawer(false);
+$('postsTitle').textContent=one?'المنشور':'المنشورات';
+$('feed').hidden=!all;
+$('post').hidden=true;
+$('postsMsg').textContent='';
+$('posts').scrollTop=0;
+if(all){listPosts($('feed'),null,ticket,'لا توجد منشورات بعد. اطلب من Enkidu لعبة أو رسماً وانشره!');return;}
+$('postsMsg').textContent='جاري التحميل...';
+try{
+const p=await profileApi('/api/post?id='+one[1]);
+if(ticket!==profileRequest)return;
+$('postsMsg').textContent='';
+showPost(p);
+}catch(e){
+if(ticket===profileRequest)$('postsMsg').textContent=e.message;
+}
+}
+
+function showLike(){
+$('postLike').textContent=(post.liked?'❤️':'🤍')+' إعجاب ('+post.likes+')';
+$('postLike').setAttribute('aria-pressed',post.liked);
+}
+
+function showComments(){
+$('commentsTitle').textContent='التعليقات ('+post.comments+')';
+$('commentList').replaceChildren(...post.comment_list.map(c=>{
+const box=el('div','comment');
+const text=el('p','',c.text);
+text.dir='auto';
+box.append(fillAuthor(el('a','author'),c.author),text,el('small','',when(c.created_at)));
+return box;
+}));
+}
+
+function showPost(p){
+post=p;
+fillAuthor($('postAuthor'),p.author);
+$('postTitle').textContent=p.title;
+$('postDesc').textContent=p.description;
+$('postDesc').hidden=!p.description;
+$('postRemix').hidden=!p.remix_of;
+if(p.remix_of){
+$('postRemix').textContent='✏️ معدّل من: '+p.remix_of.title;
+$('postRemix').href='#post/'+p.remix_of.id;
+}
+$('postInfo').textContent=TYPES[p.type]+' · '+VISIBILITY[p.visibility]+' · '+when(p.created_at);
+// المستند يُعرض بنفس محوّل Markdown الآمن للردود. أما HTML وSVG فلا يعملان إلا داخل openPlayer
+const doc=p.type==='markdown';
+$('postDoc').hidden=!doc;
+$('postRun').hidden=doc;
+$('postDoc').innerHTML=doc?md(p.content):'';
+$('postDelete').hidden=!p.mine;
+$('postReport').hidden=p.mine;
+$('reportForm').hidden=true;
+$('reportForm').reset();
+$('commentForm').reset();
+showLike();
+showComments();
+$('post').hidden=false;
+}
+
+// ينفّذ عملية على المنشور المفتوح، ويقفل الزر حتى تنتهي
+async function postAction(btn,url,options,done){
+if(btn.disabled)return;
+const p=post;
+btn.disabled=true;
+$('postsMsg').textContent='';
+try{
+const d=await profileApi(url+'?id='+p.id,options);
+if(post===p)done(d,p);
+}catch(e){
+if(post===p){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
+}
+btn.disabled=false;
+}
+
+function sendJson(data){
+return {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)};
+}
+
+$('postBack').onclick=()=>{location.hash=backTo;};
+$('postRun').onclick=()=>openPlayer(post);
+$('postEdit').onclick=()=>remix(post);
+$('postReport').onclick=()=>{$('reportForm').hidden=!$('reportForm').hidden;};
+$('postLike').onclick=e=>postAction(e.currentTarget,'/api/post/like',{method:post.liked?'DELETE':'POST'},(d,p)=>{
+Object.assign(p,d);
+showLike();
+});
+$('postDelete').onclick=e=>{
+if(confirm('تحذف هذا المنشور نهائياً؟'))postAction(e.currentTarget,'/api/post',{method:'DELETE'},()=>{location.hash=backTo;});
+};
+$('reportForm').addEventListener('submit',e=>{
+e.preventDefault();
+postAction(e.target.querySelector('button'),'/api/post/report',sendJson({reason:$('reportReason').value}),()=>{
+$('reportForm').reset();
+$('reportForm').hidden=true;
+$('postsMsg').textContent='وصل بلاغك، شكراً لك ✓';
+$('posts').scrollTop=0;
+});
+});
+$('commentForm').addEventListener('submit',e=>{
+e.preventDefault();
+postAction(e.target.querySelector('button'),'/api/post/comments',sendJson({text:$('commentText').value}),(d,p)=>{
+p.comment_list=d.comment_list;
+p.comments++;
+$('commentForm').reset();
+showComments();
+});
+});
+
+/* تشغيل الأعمال: المكان الوحيد الذي يعمل فيه كود من المساعد أو من الناس.
+لا تضف أي صلاحية إلى sandbox، خصوصاً allow-same-origin: بدونها لا يصل العمل للحساب ولا لـ localStorage.
+وسياسة CSP تمنعه أيضاً من الاتصال بأي موقع أو تحميل أي شيء خارجي. */
+const WORK_HEAD='<!DOCTYPE html><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; form-action \'none\'; base-uri \'none\'"><meta name="viewport" content="width=device-width, initial-scale=1">';
+const SVG_STYLE='<style>html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#fff}svg{width:100%;height:100%}</style>';
+
+function openPlayer(work){
+const frame=document.createElement('iframe');
+frame.setAttribute('sandbox','allow-scripts');
+frame.referrerPolicy='no-referrer';
+frame.title='العمل';
+frame.srcdoc=WORK_HEAD+(work.type==='svg'?SVG_STYLE+work.content.replace(/^<\?xml[^>]*>/,''):work.content);
+frame.onload=()=>frame.focus();
+$('playerTitle').textContent=work.title||TYPES[work.type];
+$('stage').replaceChildren(frame);
+$('player').hidden=false;
+}
+
+function closePlayer(){
+$('player').hidden=true;
+$('stage').replaceChildren();
+}
+
+function openPublish(work){
+if(new Blob([work.content]).size>WORK_MAX){alert('حجم العمل أكبر من 200KB وما ينفع للنشر.');return;}
+const source=cur().source;
+pending={type:work.type,content:work.content,remix_of:source?source.id:null};
+$('publishForm').reset();
+$('publishMsg').textContent='';
+$('publish').hidden=false;
+$('workTitle').focus();
+}
+
+function closePublish(){
+pending=null;
+$('publish').hidden=true;
+}
+
+$('publishForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const btn=$('publishSubmit');
+if(btn.disabled||!pending)return;
+const work=pending;
+btn.disabled=true;
+$('publishMsg').textContent='جاري النشر...';
+try{
+const d=await profileApi('/api/posts',sendJson({...work,title:$('workTitle').value,description:$('workDesc').value,visibility:$('workVisibility').value}));
+if(pending===work)location.hash='#post/'+d.id;
+}catch(err){
+if(pending===work)$('publishMsg').textContent=err.message;
+}
+btn.disabled=false;
+});
+
+// يفتح محادثة جديدة مرفقاً بها العمل، ويطلب من المساعد تطويره
+function remix(p){
+if(!user){askLogin('سجّل دخولك أولاً');return;}
+const stop=msg=>{$('postsMsg').textContent=msg;$('posts').scrollTop=0;};
+if(busy)return stop('انتظر حتى يكتمل رد المساعد الحالي.');
+// السيرفر يرفض المحادثة الأكبر من 200 ألف حرف، فنترك مساحة لبقية الرسائل
+if(JSON.stringify(p.content).length>150000)return stop('هذا العمل كبير وما يكدر المساعد يعدّل عليه.');
+const old=state;
+const c=newChatObj();
+c.source={id:p.id,title:p.title,type:p.type,content:p.content};
+state={chats:[...state.chats.filter(x=>x.messages.length),c],current:c.id};
+try{
+save();
+}catch(e){
+state=old;
+return stop('ذاكرة المحادثات بجهازك ممتلئة. احذف محادثات قديمة وحاول مرة ثانية.');
+}
+closeProfile();
+input.value='طوّر هذا العمل وأضف له تحسينات';
+sendMessage();
+}
+
+/* ---------- اكتشاف الأعمال بالردود ---------- */
+
+// يرجع {works:[{type,content}],cut} حيث cut يعني أن الكود انقطع قبل نهايته
+function findWorks(text){
+const lines=text.replace(/\r/g,'').split('\n');
+const works=[],docs=[];
+let cut=false;
+for(let i=0;i<lines.length;i++){
+const open=lines[i].match(/^\s*```\s*([\w+#-]*)/);
+if(!open)continue;
+const isDoc=/^(md|markdown)$/i.test(open[1]);
+const body=[];
+let depth=1;
+for(i++;i<lines.length;i++){
+const fence=lines[i].match(/^\s*```\s*(\S*)/);
+// مستند Markdown ممكن يحتوي كتل كود بداخله
+if(fence&&!(isDoc&&fence[1]&&++depth)&&--depth===0)break;
+body.push(lines[i]);
+}
+const code=body.join('\n').trim();
+if(isDoc){
+if(depth===0&&code)docs.push({type:'markdown',content:code});
+continue;
+}
+const work=codeWork(code);
+if(work)works.push(work);
+else if(depth&&/^\s*(<!doctype html|<html|<\?xml|<svg)/i.test(code))cut=true;
+}
+if(!works.length&&!cut&&!text.includes('```')){
+const work=codeWork(text);
+if(work)works.push(work);
+}
+if(works.length||cut)return {works,cut};
+if(docs.length)return {works:docs,cut};
+// رد مكتوب كمستند: عنوانان على الأقل
+if((text.match(/^#{1,6}\s+\S/gm)||[]).length>=2)return {works:[{type:'markdown',content:text.trim()}],cut};
+return {works,cut};
+}
+
+function codeWork(code){
+let m=code.match(/(?:<!doctype html|<html[\s>])[\s\S]*<\/html>/i);
+if(m)return {type:'html',content:m[0]};
+if(/<(?:!doctype html|html[\s>])/i.test(code))return null;
+m=code.match(/^(?:<\?xml[^>]*>|<!--[\s\S]*?-->|<!doctype svg[^>]*>|\s)*(<svg[\s>][\s\S]*<\/svg>)/i);
+return m?{type:'svg',content:m[1]}:null;
+}
+
+function addWorkButtons(div,text){
+const {works,cut}=findWorks(text);
+works.forEach((w,i)=>{
+const row=el('div','works');
+const number=works.length>1?' '+(i+1):'';
+if(w.type!=='markdown'){
+const run=el('button','','▶ تشغيل'+number);
+run.onclick=()=>openPlayer(w);
+row.appendChild(run);
+}
+const pub=el('button','','⬆ نشر'+number);
+pub.onclick=()=>openPublish(w);
+row.appendChild(pub);
+div.appendChild(row);
+});
+if(cut){
+const row=el('div','works');
+row.appendChild(el('small','','انقطع الكود قبل أن يكتمل، فما ينفع للتشغيل أو النشر. اطلب نسخة أبسط وأقصر.'));
+div.appendChild(row);
+}
+}
 
 /* ---------- المحادثات ---------- */
 
@@ -488,6 +858,7 @@ const b=document.createElement('button');
 b.className='copyall';
 b.textContent='نسخ الرد';
 div.appendChild(b);
+addWorkButtons(div,text);
 }
 }else{
 div.textContent=text;
@@ -549,7 +920,10 @@ function render(){
 const c=cur();
 messages.innerHTML='';
 welcome.style.display=(c.messages.length||busy)?'none':'block';
-c.messages.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text,true));
+c.messages.forEach((m,i)=>{
+const div=addBubble(m.role==='user'?'user':'ai',m.text,true);
+if(i===0&&c.source)div.appendChild(el('small','source','📎 '+c.source.title));
+});
 if(errorText)addBubble(/^[\u0600-\u06FF]/.test(errorText)?'err ar':'err','⚠️ '+errorText);
 messages.scrollTop=messages.scrollHeight;
 renderList();
@@ -559,9 +933,11 @@ async function streamGemini(c,onText){
 let h=c.messages.slice(-12);
 while(h.length&&h[0].role!=='user')h.shift();
 const stamp='[تاريخ اليوم الآن: '+new Date().toLocaleString('ar-IQ',{dateStyle:'full',timeStyle:'short'})+']\n';
+// العمل المرفق (من زر "عدّل عليه") يُرسل مع أول رسالة بالمحادثة
+const source=m=>c.source&&m===c.messages[0]?'\n\nالعمل ('+c.source.title+'):\n````'+c.source.type+'\n'+c.source.content+'\n````':'';
 const body=JSON.stringify({
 systemInstruction:{parts:[{text:SYSTEM}]},
-contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text}]})),
+contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text+source(m)}]})),
 generationConfig:{maxOutputTokens:1024}
 });
 
@@ -664,7 +1040,9 @@ sendMessage();
 
 document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
-if(!$('profile').hidden)closeProfile();
+if(!$('player').hidden)closePlayer();
+else if(!$('publish').hidden)closePublish();
+else if(!$('profile').hidden||!$('posts').hidden)closeProfile();
 else toggleDrawer(false);
 });
 

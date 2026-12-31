@@ -8,6 +8,10 @@ const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Clo
 const XP_PER_MESSAGE=10;
 const AVATAR_SIZE=256;
 const AVATAR_MAX=100*1024;
+const POSTS_PER_DAY=10;
+const POST_MAX=200*1024;
+const PAGE_SIZE=20;
+const COMMENTS_SHOWN=100;
 
 function json(obj,status,headers){
 return new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store',...headers}});
@@ -21,9 +25,20 @@ return json({error:{message,code}},status,headers);
 الأعمدة المستخدمة:
 users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
 usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
-profiles: التفاصيل في migrations/0001_profiles.sql */
+profiles: التفاصيل في migrations/0001_profiles.sql
+posts, likes, comments, reports: التفاصيل في migrations/0002_posts.sql */
 
 const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank';
+
+// من يحق له رؤية المنشور؟ ?1 هو رقم المشاهد (أو null للزائر).
+// "أصدقاء فقط" يراه صاحبه وحده إلى أن يُضاف نظام أصدقاء، وعندها يُضاف شرطه هنا فقط
+const VISIBLE="(p.visibility='public' OR p.user_id=?1)";
+const POST_COLUMNS=`p.id,p.type,p.title,p.description,p.visibility,p.created_at,p.user_id=?1 AS mine,
+a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,
+(SELECT COUNT(*) FROM likes WHERE post_id=p.id) AS likes,
+(SELECT COUNT(*) FROM comments WHERE post_id=p.id) AS comments,
+EXISTS(SELECT 1 FROM likes WHERE post_id=p.id AND user_id=?1) AS liked`;
+const POST_TABLES=' FROM posts p LEFT JOIN profiles a ON a.user_id=p.user_id ';
 
 const db={
 // يرجع null إذا كان الاسم محجوزاً
@@ -35,7 +50,7 @@ const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?
 return r?r.count:0;
 },
 // يحجز رسالة بعملية واحدة، ويرجع null إذا خلص الحد اليومي
-takeMessage:(env,id,day)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,DAILY_LIMIT).first(),
+takeMessage:(env,id,day,limit=DAILY_LIMIT)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,limit).first(),
 returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run(),
 // ينشئ البروفايل إذا ما كان موجوداً، ينفّذ التعديل (إن وجد)، ويرجع البروفايل
 profile:async(env,id,change)=>{
@@ -49,7 +64,23 @@ saveAvatar:(env,id,bytes)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET
 addXp:(env,id)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET xp=xp+?2 WHERE user_id=?1').bind(id,XP_PER_MESSAGE)),
 raiseLevel:(env,id,level)=>env.DB.prepare('UPDATE profiles SET level=?2 WHERE user_id=?1 AND level<?2').bind(id,level).run(),
 publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE public_id=?1').bind(publicId).first(),
-avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first()
+avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first(),
+// التغذية العامة، أو أعمال مستخدم واحد إذا انطلب author
+posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLUMNS+POST_TABLES+'WHERE '+
+(author?VISIBLE+' AND p.user_id=(SELECT user_id FROM profiles WHERE public_id=?5)':"p.visibility='public' AND ?5 IS NULL")+
+' AND (p.created_at,p.id)<(?2,?3) ORDER BY p.created_at DESC,p.id DESC LIMIT ?4').bind(viewer,before.time,before.id,PAGE_SIZE+1,author).all()).results,
+post:(env,viewer,id)=>env.DB.prepare('SELECT '+POST_COLUMNS+',p.content,r.id AS remix_id,r.title AS remix_title'+POST_TABLES+
+"LEFT JOIN posts r ON r.id=p.remix_of AND (r.visibility='public' OR r.user_id=?1) WHERE p.id=?2 AND "+VISIBLE).bind(viewer,id).first(),
+canSee:(env,viewer,id)=>env.DB.prepare('SELECT p.id FROM posts p WHERE p.id=?2 AND '+VISIBLE).bind(viewer,id).first(),
+createPost:(env,id,p)=>env.DB.prepare('INSERT INTO posts (user_id,type,title,description,content,visibility,created_at,remix_of) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) RETURNING id').bind(id,p.type,p.title,p.description,p.content,p.visibility,Date.now(),p.remix_of).first(),
+deletePost:(env,userId,id)=>env.DB.prepare('DELETE FROM posts WHERE id=?1 AND user_id=?2 RETURNING id').bind(id,userId).first(),
+like:(env,userId,id)=>env.DB.prepare('INSERT INTO likes (post_id,user_id,created_at) VALUES (?1,?2,?3) ON CONFLICT (post_id,user_id) DO NOTHING').bind(id,userId,Date.now()).run(),
+unlike:(env,userId,id)=>env.DB.prepare('DELETE FROM likes WHERE post_id=?1 AND user_id=?2').bind(id,userId).run(),
+likeCount:async(env,id)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id=?1').bind(id).first()).n,
+comments:async(env,id)=>(await env.DB.prepare('SELECT c.text,c.created_at,a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version FROM comments c LEFT JOIN profiles a ON a.user_id=c.user_id WHERE c.post_id=?1 ORDER BY c.id DESC LIMIT ?2').bind(id,COMMENTS_SHOWN).all()).results,
+addComment:(env,userId,id,text)=>env.DB.prepare('INSERT INTO comments (post_id,user_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(id,userId,text,Date.now()).run(),
+// بلاغ واحد لكل مستخدم على المنشور، والبلاغ الجديد يحدّث السبب
+report:(env,userId,id,reason)=>env.DB.prepare('INSERT INTO reports (post_id,user_id,reason,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT (post_id,user_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at').bind(id,userId,reason,Date.now()).run()
 };
 
 // اليوم حسب توقيت بغداد (UTC+3)
@@ -155,12 +186,14 @@ function xpForLevel(level){return 50*level*(level-1);}
 
 function levelFor(xp){return Math.floor((1+Math.sqrt(1+xp/12.5))/2);}
 
+function avatarUrl(p){return p.has_avatar?'/api/avatar?id='+p.public_id+'&v='+p.avatar_version:null;}
+
 // ما يراه أي شخص عنده الرابط. لا تضف هنا اسم المستخدم (يُستخدم للدخول) ولا رقمه
 function publicView(p){
 return {
 display_name:p.display_name,
 bio:p.bio,
-avatar:p.has_avatar?'/api/avatar?id='+p.public_id+'&v='+p.avatar_version:null,
+avatar:avatarUrl(p),
 level:levelFor(p.xp),
 rank:p.rank
 };
@@ -266,6 +299,154 @@ return new Response(new Uint8Array(row.avatar),{headers:{
 }});
 }
 
+/* ---------- المنشورات ---------- */
+
+// نص عادي بدون أي وسوم HTML. الواجهة أيضاً تعرضه كنص فقط
+function plainText(s){
+let text=cleanText(s),old;
+do{old=text;text=text.replace(/<!--[\s\S]*?-->|<\/?[a-z!][^<>]*>/gi,'');}while(text!==old);
+return text.trim();
+}
+
+function oneLine(s){return plainText(s).replace(/\s+/g,' ');}
+
+function validWork(type,content){
+if(content.includes('\0'))return false;
+if(type==='html')return /^(?:<!--[^>]*-->\s*)?(?:<!doctype html[^>]*>|<html[\s>])/i.test(content)&&/<\/html>$/i.test(content);
+if(type==='svg')return /^(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(content)&&/<\/svg>$/i.test(content);
+return type==='markdown'&&content.length>0;
+}
+
+async function readJson(request,max){
+if(Number(request.headers.get('content-length'))>max)return null;
+const text=await request.text();
+if(text.length>max)return null;
+try{
+const d=JSON.parse(text);
+return d&&typeof d==='object'?d:null;
+}catch(e){return null;}
+}
+
+function authorView(r){
+return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r)};
+}
+
+function postView(r){
+return {
+id:r.id,type:r.type,title:r.title,description:r.description,visibility:r.visibility,created_at:r.created_at,
+author:authorView(r),likes:r.likes,comments:r.comments,liked:!!r.liked,mine:!!r.mine
+};
+}
+
+async function commentsView(env,id){
+return (await db.comments(env,id)).map(c=>({text:c.text,created_at:c.created_at,author:authorView(c)}));
+}
+
+async function viewerId(request,env){
+const user=await sessionUser(request,env);
+return user?user.id:null;
+}
+
+async function listPosts(request,env){
+const q=new URL(request.url).searchParams;
+const author=q.get('author');
+if(author!==null&&!/^[0-9a-f]{16}$/.test(author))return fail(404,'هذا الملف غير موجود');
+const m=(q.get('before')||'').match(/^(\d{1,15})\.([0-9a-f]{16})$/);
+const before=m?{time:Number(m[1]),id:m[2]}:{time:Number.MAX_SAFE_INTEGER,id:''};
+const rows=await db.posts(env,await viewerId(request,env),author,before);
+const posts=rows.slice(0,PAGE_SIZE).map(postView);
+const last=posts[posts.length-1];
+return json({posts,next:rows.length>PAGE_SIZE?last.created_at+'.'+last.id:null},200);
+}
+
+async function getPost(request,env){
+const id=publicIdFrom(request);
+const r=id&&await db.post(env,await viewerId(request,env),id);
+if(!r)return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+return json({
+...postView(r),
+content:r.content,
+remix_of:r.remix_id?{id:r.remix_id,title:r.remix_title}:null,
+comment_list:await commentsView(env,id)
+},200);
+}
+
+async function createPost(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+// النص داخل JSON يكبر بسبب رموز الهروب، والحد الفعلي يُفحص على المحتوى نفسه
+const d=await readJson(request,POST_MAX*3);
+if(!d)return fail(400,'البيانات غير صحيحة أو أكبر من المسموح');
+if(['type','title','description','content','visibility'].some(k=>typeof d[k]!=='string'))return fail(400,'البيانات غير صحيحة');
+const title=oneLine(d.title);
+const description=plainText(d.description).replace(/\n{3,}/g,'\n\n');
+const content=d.content.trim();
+const titleLength=[...title].length;
+if(titleLength<3||titleLength>60)return fail(400,'العنوان لازم يكون من 3 إلى 60 حرفاً');
+if([...description].length>200)return fail(400,'الوصف لازم ما يتجاوز 200 حرف');
+if(!['public','friends','private'].includes(d.visibility))return fail(400,'اختر من يقدر يشوف المنشور');
+if(enc.encode(content).length>POST_MAX)return fail(413,'حجم العمل أكبر من 200KB');
+if(!validWork(d.type,content))return fail(415,'نوع العمل غير مدعوم أو الملف غير مكتمل');
+let remix=null;
+if(typeof d.remix_of==='string'&&await db.canSee(env,user.id,d.remix_of))remix=d.remix_of;
+// العدّاد بنفس جدول usage وبمفتاح منفصل عن الرسائل، حتى لا يفيد حذف المنشور بتجاوز الحد
+const day='posts:'+today();
+if(!await db.takeMessage(env,user.id,day,POSTS_PER_DAY))return fail(429,'وصلت حد النشر اليومي ('+POSTS_PER_DAY+' منشورات). ارجع باچر.','POST_LIMIT');
+try{
+return json(await db.createPost(env,user.id,{type:d.type,title,description,content,visibility:d.visibility,remix_of:remix}),201);
+}catch(e){
+await db.returnMessage(env,user.id,day);
+throw e;
+}
+}
+
+async function deletePost(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+return id&&await db.deletePost(env,user.id,id)?json({ok:true},200):fail(404,'هذا المنشور غير موجود أو مو إلك');
+}
+
+// للعمليات التي تحتاج دخولاً ومنشوراً يحق للمستخدم رؤيته
+function onPost(work){
+return async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+if(!id||!await db.canSee(env,user.id,id))return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+return work(request,env,user,id);
+};
+}
+
+const likePost=onPost(async(request,env,user,id)=>{
+await db.like(env,user.id,id);
+return json({liked:true,likes:await db.likeCount(env,id)},200);
+});
+
+const unlikePost=onPost(async(request,env,user,id)=>{
+await db.unlike(env,user.id,id);
+return json({liked:false,likes:await db.likeCount(env,id)},200);
+});
+
+const commentPost=onPost(async(request,env,user,id)=>{
+const d=await readJson(request,10000);
+if(!d||typeof d.text!=='string')return fail(400,'البيانات غير صحيحة');
+const text=plainText(d.text).replace(/\n{3,}/g,'\n\n');
+if(!text||[...text].length>500)return fail(400,'التعليق لازم يكون من 1 إلى 500 حرف');
+await db.addComment(env,user.id,id,text);
+return json({comment_list:await commentsView(env,id)},201);
+});
+
+const reportPost=onPost(async(request,env,user,id)=>{
+const d=await readJson(request,10000);
+if(!d||typeof d.reason!=='string')return fail(400,'البيانات غير صحيحة');
+const reason=oneLine(d.reason);
+const length=[...reason].length;
+if(length<3||length>300)return fail(400,'سبب البلاغ لازم يكون من 3 إلى 300 حرف');
+await db.report(env,user.id,id,reason);
+return json({ok:true},201);
+});
+
 /* ---------- المحادثة ---------- */
 
 async function chat(request,env){
@@ -324,7 +505,12 @@ const ROUTES={
 '/api/profile':{GET:getProfile,POST:updateProfile},
 '/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
 '/api/public-profile':{GET:getPublicProfile},
-'/api/avatar':{GET:getAvatar}
+'/api/avatar':{GET:getAvatar},
+'/api/posts':{GET:listPosts,POST:createPost},
+'/api/post':{GET:getPost,DELETE:deletePost},
+'/api/post/like':{POST:likePost,DELETE:unlikePost},
+'/api/post/comments':{POST:commentPost},
+'/api/post/report':{POST:reportPost}
 };
 
 export default {
