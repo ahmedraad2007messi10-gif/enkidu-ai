@@ -72,3 +72,33 @@ textarea{flex:1;background:transparent;border:0;outline:0;color:white;resize:non
 #authSubmit:disabled{opacity:.5}
 #authMsg{color:#ff8a9b;margin:14px 0;min-height:20px;line-height:1.6}
 #authSwitch{background:transparent;color:#b9a8ff;font-size:14px;padding:8px}
+
+[hidden]{display:none!important}
+.avatar{display:flex;align-items:center;justify-content:center;flex:none;width:38px;height:38px;border-radius:50%;overflow:hidden;background:#51418f;color:#fff;font-size:17px}
+.avatar img{width:100%;height:100%;object-fit:cover}
+.avatar.big{width:128px;height:128px;font-size:52px}
+.nameline{display:flex;align-items:center;gap:7px;min-width:0;max-width:100%}
+.level{flex:none;background:#9278f5;color:#fff;border-radius:9px;padding:3px 7px;font-size:11px;font-weight:bold;white-space:nowrap}
+#openProfile{display:flex;align-items:center;gap:10px;flex:1;min-width:0;color:inherit;text-decoration:none}
+.who{min-width:0}
+.who small{display:block;color:#b9a8ff;margin-top:4px;font-size:12px}
+#profile{position:fixed;inset:0;z-index:110;background:#10131d;overflow-y:auto;padding-bottom:30px}
+.phead{display:flex;align-items:center;justify-content:space-between;height:70px;padding:12px 18px;border-bottom:1px solid #292d3b;font-size:20px;font-weight:bold}
+#profileMsg{text-align:center;color:#c9c6dd;padding:0 18px;margin:16px 0;min-height:20px;line-height:1.6}
+.pcard{display:flex;flex-direction:column;align-items:center;gap:12px;max-width:420px;margin:auto;padding:0 20px}
+.pcard small{color:#a7a5b6;line-height:1.7;text-align:center}
+#pName{font-size:22px;overflow-wrap:anywhere}
+.rank{background:#29233f;color:#c9c6dd;border-radius:12px;padding:6px 14px;font-size:13px}
+#pBio{margin:4px 0;color:#c9c6dd;line-height:1.8;text-align:center;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+#pOwn{width:100%;display:flex;flex-direction:column;align-items:center;gap:12px}
+#pBar{width:100%;height:12px;background:#202635;border-radius:6px;overflow:hidden}
+#pBar div{height:100%;background:#9278f5;border-radius:6px}
+.primary,.secondary{width:100%;padding:14px;border-radius:14px;font-size:16px}
+.primary{background:#9278f5;font-weight:bold}
+.secondary{background:#29233f}
+.primary:disabled,.secondary:disabled{opacity:.5}
+.prow{display:flex;gap:9px;width:100%}
+.prow .secondary{font-size:14px;padding:11px}
+.pcard label{align-self:flex-start;font-size:14px;color:#c9c6dd}
+.pcard input,.pcard textarea{width:100%;flex:none;padding:14px;border-radius:14px;border:1px solid #292d3b;background:#202635;color:#fff;font-size:16px;font-family:inherit}
+.pcard input:focus,.pcard textarea:focus{outline:none;border-color:#9278f5}

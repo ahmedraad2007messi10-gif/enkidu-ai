@@ -31,6 +31,7 @@ function showAuth(msg){
 setMode(false);
 $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
+if(location.hash==='#profile')closeProfile();
 toggleDrawer(false);
 }
 
@@ -52,7 +53,7 @@ state=loadState();
 save();
 render();
 }
-$('accountName').textContent=user;
+setProfile(account.profile);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 }
@@ -96,6 +97,7 @@ return;
 }
 localStorage.removeItem(USER_KEY);
 user='';
+setProfile(null);
 input.value='';
 errorText='';
 state=emptyState();
@@ -112,6 +114,185 @@ if(r.ok)enter(await r.json());
 else if(r.status===401)showAuth();
 }catch(e){}
 }
+
+/* ---------- البروفايل ---------- */
+
+const NO_NAME='عضو بدون اسم';
+let profile=null;
+let profileRequest=0;
+
+function drawAvatar(el,p){
+el.textContent='';
+const name=(p&&p.display_name)||'';
+if(p&&p.avatar){
+const img=document.createElement('img');
+img.src=p.avatar;
+img.alt='';
+el.appendChild(img);
+}else{
+el.textContent=name?[...name][0]:'👤';
+}
+}
+
+function setLevel(level){
+$('accountLevel').textContent='المستوى '+level;
+$('accountLevel').hidden=!level;
+}
+
+function setProfile(p){
+profile=p||null;
+$('accountName').textContent=(p&&p.display_name)||user;
+drawAvatar($('accountAvatar'),p);
+setLevel(p&&p.level);
+}
+
+function showProfile(p,own){
+$('profileMsg').textContent='';
+$('profileForm').hidden=true;
+drawAvatar($('pAvatar'),p);
+$('pName').textContent=p.display_name||NO_NAME;
+$('pLevel').textContent='المستوى '+p.level;
+$('pRank').textContent=p.rank;
+$('pBio').textContent=p.bio||(own?'ما كتبت نبذة بعد.':'');
+$('pOwn').hidden=!own;
+if(own){
+$('pBar').setAttribute('aria-valuemax',p.level_need);
+$('pBar').setAttribute('aria-valuenow',p.level_xp);
+$('pBar').firstElementChild.style.width=(p.level_xp/p.level_need*100)+'%';
+$('pXp').textContent='باقي '+(p.level_need-p.level_xp)+' XP للمستوى '+(p.level+1)+' (مجموعك '+p.xp+' XP)';
+}
+$('profileView').hidden=false;
+}
+
+function editProfile(on){
+if(!on){showProfile(profile,true);return;}
+$('profileMsg').textContent='';
+drawAvatar($('eAvatar'),profile);
+$('removeAvatar').hidden=!profile.avatar;
+$('eName').value=profile.display_name||'';
+$('eBio').value=profile.bio;
+$('profileView').hidden=true;
+$('profileForm').hidden=false;
+}
+
+function closeProfile(){
+history.replaceState(null,'',location.pathname);
+openFromLink();
+}
+
+// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم
+async function openFromLink(){
+const ticket=++profileRequest;
+const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
+const own=location.hash==='#profile';
+$('profile').hidden=!own&&!other;
+if(!own&&!other)return;
+if(own&&!user){showAuth();return;}
+toggleDrawer(false);
+$('profileTitle').textContent=own?'ملفي':'الملف الشخصي';
+$('profileView').hidden=$('profileForm').hidden=true;
+$('profileMsg').textContent='جاري التحميل...';
+try{
+const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
+if(ticket!==profileRequest)return;
+if(own)setProfile(p);
+showProfile(p,own);
+}catch(e){
+if(ticket===profileRequest)$('profileMsg').textContent=e.message;
+}
+}
+
+async function profileApi(url,options){
+let r;
+try{
+r=await fetch(url,options);
+}catch(e){
+throw new Error('ما كدرت أتصل. تأكد من الإنترنت.');
+}
+const d=await r.json().catch(()=>({}));
+if(r.status===401)showAuth('انتهت جلستك، سجّل دخولك من جديد');
+if(!r.ok)throw new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية');
+return d;
+}
+
+// يقفل أزرار التعديل أثناء الإرسال ويعرض الخطأ إن وجد
+async function changeProfile(work,done){
+const buttons=[...$('profileForm').querySelectorAll('button')];
+const ticket=profileRequest;
+const msg=$('profileMsg');
+buttons.forEach(b=>{b.disabled=true;});
+msg.textContent='جاري الحفظ...';
+try{
+const p=await work();
+setProfile(p);
+if(ticket===profileRequest){msg.textContent='';done();}
+}catch(e){
+if(ticket===profileRequest)msg.textContent=e.message;
+}
+buttons.forEach(b=>{b.disabled=false;});
+}
+
+// يقص الصورة مربعة من الوسط، يصغّرها إلى 256×256، ويضغطها JPEG تحت 100KB
+async function shrinkImage(file){
+const url=URL.createObjectURL(file);
+try{
+const img=new Image();
+img.src=url;
+await img.decode();
+const side=Math.min(img.naturalWidth,img.naturalHeight);
+const canvas=document.createElement('canvas');
+canvas.width=canvas.height=256;
+const g=canvas.getContext('2d');
+g.fillStyle='#202635';
+g.fillRect(0,0,256,256);
+g.imageSmoothingQuality='high';
+g.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,256,256);
+for(const quality of [.85,.7,.5,.3]){
+const blob=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',quality));
+if(blob&&blob.size<=100*1024)return blob;
+}
+}catch(e){
+}finally{
+URL.revokeObjectURL(url);
+}
+throw new Error('ما كدرت أقرأ هذي الصورة، جرّب صورة ثانية');
+}
+
+function avatarChanged(){
+drawAvatar($('eAvatar'),profile);
+$('removeAvatar').hidden=!profile.avatar;
+$('profileMsg').textContent='تم حفظ الصورة ✓';
+}
+
+$('pickAvatar').onclick=()=>$('avatarFile').click();
+
+$('avatarFile').onchange=e=>{
+const file=e.target.files[0];
+e.target.value='';
+if(file)changeProfile(async()=>profileApi('/api/profile/avatar',{
+method:'POST',
+headers:{'content-type':'image/jpeg'},
+body:await shrinkImage(file)
+}),avatarChanged);
+};
+
+$('removeAvatar').onclick=()=>{
+if(confirm('تحذف صورتك الشخصية؟'))changeProfile(()=>profileApi('/api/profile/avatar',{method:'DELETE'}),avatarChanged);
+};
+
+$('profileForm').addEventListener('submit',e=>{
+e.preventDefault();
+if($('saveProfile').disabled)return;
+changeProfile(()=>profileApi('/api/profile',{
+method:'POST',
+headers:{'content-type':'application/json'},
+body:JSON.stringify({display_name:$('eName').value,bio:$('eBio').value})
+}),()=>showProfile(profile,true));
+});
+
+$('shareProfile').onclick=e=>copyText(location.origin+'/#u/'+profile.public_id,e.target);
+
+window.addEventListener('hashchange',openFromLink);
 
 /* ---------- المحادثات ---------- */
 
@@ -397,6 +578,8 @@ throw new Error('AUTH');
 
 const left=res.headers.get('x-remaining');
 if(left!==null)setQuota(Number(left));
+const level=Number(res.headers.get('x-level'));
+if(level)setLevel(level);
 
 if(!res.ok){
 let msg='unknown error',code='';
@@ -480,7 +663,9 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key==='Escape')toggleDrawer(false);
+if(e.key!=='Escape')return;
+if(!$('profile').hidden)closeProfile();
+else toggleDrawer(false);
 });
 
 if('serviceWorker' in navigator){
@@ -490,6 +675,7 @@ navigator.serviceWorker.register('/sw.js').catch(()=>{});
 }
 
 localStorage.removeItem('enkidu-pass'); // كلمة السر المشتركة القديمة
-$('accountName').textContent=user;
+setProfile(null);
 render();
 checkSession();
+openFromLink();

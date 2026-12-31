@@ -30,7 +30,13 @@
 <div class="dfoot">
 <button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
 <div class="account">
-<span id="accountName"></span>
+<a id="openProfile" href="#profile">
+<span id="accountAvatar" class="avatar"></span>
+<span class="who">
+<span class="nameline"><span id="accountName" dir="auto"></span><span id="accountLevel" class="level" hidden></span></span>
+<small>ملفي</small>
+</span>
+</a>
 <button id="logout" onclick="logout()">تسجيل خروج</button>
 </div>
 </div>
@@ -63,6 +69,41 @@
 <button id="authSwitch" type="button"></button>
 </form>
 </div>
+
+<section id="profile" aria-labelledby="profileTitle" hidden>
+<div class="phead">
+<span id="profileTitle"></span>
+<button class="close" onclick="closeProfile()" aria-label="إغلاق">✕</button>
+</div>
+<div id="profileMsg" role="status"></div>
+<div id="profileView" class="pcard" hidden>
+<span id="pAvatar" class="avatar big"></span>
+<div class="nameline"><strong id="pName" dir="auto"></strong><span id="pLevel" class="level"></span></div>
+<span id="pRank" class="rank" dir="auto"></span>
+<p id="pBio" dir="auto"></p>
+<div id="pOwn">
+<div id="pBar" role="progressbar" aria-label="التقدم للمستوى التالي" aria-valuemin="0"><div></div></div>
+<small id="pXp"></small>
+<button id="editProfile" class="primary" onclick="editProfile(true)">تعديل</button>
+<button id="shareProfile" class="secondary">نسخ رابط ملفي العام</button>
+</div>
+</div>
+<form id="profileForm" class="pcard" hidden>
+<span id="eAvatar" class="avatar big"></span>
+<div class="prow">
+<button id="pickAvatar" class="secondary" type="button">تغيير الصورة</button>
+<button id="removeAvatar" class="secondary" type="button">حذف الصورة</button>
+</div>
+<input id="avatarFile" type="file" accept="image/*" hidden>
+<label for="eName">اسم العرض</label>
+<input id="eName" type="text" dir="auto" minlength="2" maxlength="30" autocomplete="nickname" required>
+<label for="eBio">نبذة</label>
+<textarea id="eBio" dir="auto" rows="4" maxlength="160"></textarea>
+<small>الاسم والنبذة والصورة والمستوى والرتبة يراها أي شخص عنده رابط ملفك.</small>
+<button id="saveProfile" class="primary" type="submit">حفظ</button>
+<button class="secondary" type="button" onclick="editProfile(false)">رجوع</button>
+</form>
+</section>
 
 <script src="app.js"></script>
 </body>
