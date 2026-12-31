@@ -5,6 +5,9 @@ const DAILY_LIMIT=10;
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
+const XP_PER_MESSAGE=10;
+const AVATAR_SIZE=256;
+const AVATAR_MAX=100*1024;
 
 function json(obj,status,headers){
 return new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store',...headers}});
@@ -17,7 +20,10 @@ return json({error:{message,code}},status,headers);
 /* ---------- قاعدة البيانات ----------
 الأعمدة المستخدمة:
 users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
-usage: user_id, day, count  مع مفتاح فريد على (user_id, day) */
+usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
+profiles: التفاصيل في migrations/0001_profiles.sql */
+
+const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank';
 
 const db={
 // يرجع null إذا كان الاسم محجوزاً
@@ -30,7 +36,20 @@ return r?r.count:0;
 },
 // يحجز رسالة بعملية واحدة، ويرجع null إذا خلص الحد اليومي
 takeMessage:(env,id,day)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,DAILY_LIMIT).first(),
-returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run()
+returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run(),
+// ينشئ البروفايل إذا ما كان موجوداً، ينفّذ التعديل (إن وجد)، ويرجع البروفايل
+profile:async(env,id,change)=>{
+const steps=[env.DB.prepare('INSERT INTO profiles (user_id) VALUES (?1) ON CONFLICT (user_id) DO NOTHING').bind(id)];
+if(change)steps.push(change);
+steps.push(env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE user_id=?1').bind(id));
+return (await env.DB.batch(steps)).pop().results[0];
+},
+saveProfile:(env,id,name,bio)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET display_name=?2,bio=?3 WHERE user_id=?1').bind(id,name,bio)),
+saveAvatar:(env,id,bytes)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET avatar=?2,avatar_version=avatar_version+1 WHERE user_id=?1').bind(id,bytes)),
+addXp:(env,id)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET xp=xp+?2 WHERE user_id=?1').bind(id,XP_PER_MESSAGE)),
+raiseLevel:(env,id,level)=>env.DB.prepare('UPDATE profiles SET level=?2 WHERE user_id=?1 AND level<?2').bind(id,level).run(),
+publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE public_id=?1').bind(publicId).first(),
+avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first()
 };
 
 // اليوم حسب توقيت بغداد (UTC+3)
@@ -103,7 +122,11 @@ return {username:d.username.normalize('NFKC').trim().toLowerCase(),password:d.pa
 
 async function account(env,user,headers){
 const used=await db.usedOn(env,user.id,today());
-return json({username:user.username,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT},200,headers);
+let profile=null;
+try{
+profile=ownProfile(await db.profile(env,user.id));
+}catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
+return json({username:user.username,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
 }
 
 async function register(request,env){
@@ -123,6 +146,124 @@ if(!c)return fail(400,'البيانات غير صحيحة');
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
 if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'اسم المستخدم أو كلمة السر غلط');
 return account(env,user,await sessionCookie(env,user.id));
+}
+
+/* ---------- البروفايل ---------- */
+
+// مجموع XP المطلوب للوصول إلى مستوى: 2←100، 3←300، 4←600، 5←1000 ...
+function xpForLevel(level){return 50*level*(level-1);}
+
+function levelFor(xp){return Math.floor((1+Math.sqrt(1+xp/12.5))/2);}
+
+// ما يراه أي شخص عنده الرابط. لا تضف هنا اسم المستخدم (يُستخدم للدخول) ولا رقمه
+function publicView(p){
+return {
+display_name:p.display_name,
+bio:p.bio,
+avatar:p.has_avatar?'/api/avatar?id='+p.public_id+'&v='+p.avatar_version:null,
+level:levelFor(p.xp),
+rank:p.rank
+};
+}
+
+function ownProfile(p){
+const view=publicView(p);
+const start=xpForLevel(view.level);
+return {...view,public_id:p.public_id,xp:p.xp,level_xp:p.xp-start,level_need:xpForLevel(view.level+1)-start};
+}
+
+// يرجع المستوى الجديد، أو null إذا فشل (ما نوقف رد المساعد بسببه)
+async function awardXp(env,userId){
+try{
+const p=await db.addXp(env,userId);
+const level=levelFor(p.xp);
+if(level>p.level)await db.raiseLevel(env,userId,level);
+return level;
+}catch(e){
+console.error(e);
+return null;
+}
+}
+
+// يحذف رموز التحكم والرموز المخفية التي تقلب اتجاه النص
+function cleanText(s){
+return s.normalize('NFC').replace(/\r\n?/g,'\n').replace(/[^\P{Cc}\n]|[\u061C\u200B\u200E\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/gu,'');
+}
+
+async function getProfile(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+return json(ownProfile(await db.profile(env,user.id)),200);
+}
+
+async function updateProfile(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const text=await request.text();
+let d=null;
+try{if(text.length<=5000)d=JSON.parse(text);}catch(e){}
+if(!d||typeof d.display_name!=='string'||typeof d.bio!=='string')return fail(400,'البيانات غير صحيحة');
+const name=cleanText(d.display_name).replace(/\s+/g,' ').trim();
+const bio=cleanText(d.bio).replace(/\n{3,}/g,'\n\n').trim();
+const nameLength=[...name].length;
+if(nameLength<2||nameLength>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'اسم العرض لازم يكون من 2 إلى 30 حرفاً');
+if([...bio].length>160)return fail(400,'النبذة لازم ما تتجاوز 160 حرفاً');
+return json(ownProfile(await db.saveProfile(env,user.id,name,bio)),200);
+}
+
+// يقرأ أبعاد JPEG من محتوى الملف نفسه، ويرجع null إذا الملف مو JPEG
+function jpegSize(b){
+if(b.length<4||b[0]!==0xFF||b[1]!==0xD8||b[b.length-2]!==0xFF||b[b.length-1]!==0xD9)return null;
+let i=2;
+while(i+8<b.length&&b[i]===0xFF){
+const marker=b[i+1];
+if(marker>=0xC0&&marker<=0xCF&&![0xC4,0xC8,0xCC].includes(marker))return {height:b[i+5]*256+b[i+6],width:b[i+7]*256+b[i+8]};
+if(marker===0xDA)return null;
+i+=2+b[i+2]*256+b[i+3];
+}
+return null;
+}
+
+async function uploadAvatar(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+if(request.headers.get('content-type')!=='image/jpeg')return fail(415,'الصورة لازم تكون JPEG');
+if(Number(request.headers.get('content-length'))>AVATAR_MAX)return fail(413,'حجم الصورة أكبر من 100KB');
+const bytes=new Uint8Array(await request.arrayBuffer());
+if(bytes.length>AVATAR_MAX)return fail(413,'حجم الصورة أكبر من 100KB');
+const size=jpegSize(bytes);
+if(!size)return fail(415,'الملف مو صورة JPEG صحيحة');
+if(size.width!==AVATAR_SIZE||size.height!==AVATAR_SIZE)return fail(400,'أبعاد الصورة لازم تكون 256×256');
+return json(ownProfile(await db.saveAvatar(env,user.id,bytes)),200);
+}
+
+async function deleteAvatar(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+return json(ownProfile(await db.saveAvatar(env,user.id,null)),200);
+}
+
+function publicIdFrom(request){
+const id=new URL(request.url).searchParams.get('id')||'';
+return /^[0-9a-f]{16}$/.test(id)?id:null;
+}
+
+async function getPublicProfile(request,env){
+const id=publicIdFrom(request);
+const p=id&&await db.publicProfile(env,id);
+return p?json(publicView(p),200):fail(404,'هذا الملف غير موجود');
+}
+
+async function getAvatar(request,env){
+const id=publicIdFrom(request);
+const row=id&&await db.avatar(env,id);
+if(!row)return fail(404,'لا توجد صورة');
+return new Response(new Uint8Array(row.avatar),{headers:{
+'content-type':'image/jpeg',
+'x-content-type-options':'nosniff',
+'content-security-policy':"default-src 'none'",
+'cache-control':'private, max-age=86400'
+}});
 }
 
 /* ---------- المحادثة ---------- */
@@ -147,7 +288,11 @@ res=fail(502,'ما كدرت أتصل بالذكاء الاصطناعي، حاو�
 }
 // الرسالة الفاشلة ما تنحسب على المستخدم
 if(!res.ok)await db.returnMessage(env,user.id,day);
-else res.headers.set('x-remaining',String(Math.max(0,DAILY_LIMIT-usage.count)));
+else{
+res.headers.set('x-remaining',String(Math.max(0,DAILY_LIMIT-usage.count)));
+const level=await awardXp(env,user.id);
+if(level)res.headers.set('x-level',String(level));
+}
 return res;
 }
 
@@ -165,26 +310,34 @@ return new Response(r.body,{status:r.status,headers:{'content-type':r.headers.ge
 return new Response(last.body,{status:last.status,headers:{'content-type':'application/json'}});
 }
 
-const POST={
-'/api/register':register,
-'/api/login':login,
-'/api/logout':()=>json({ok:true},200,cookie('',0)),
-'/api/chat':chat
+async function me(request,env){
+const user=await sessionUser(request,env);
+return user?account(env,user):fail(401,'سجّل دخولك أولاً');
+}
+
+const ROUTES={
+'/api/me':{GET:me},
+'/api/register':{POST:register},
+'/api/login':{POST:login},
+'/api/logout':{POST:()=>json({ok:true},200,cookie('',0))},
+'/api/chat':{POST:chat},
+'/api/profile':{GET:getProfile,POST:updateProfile},
+'/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
+'/api/public-profile':{GET:getPublicProfile},
+'/api/avatar':{GET:getAvatar}
 };
 
 export default {
 async fetch(request,env){
 const url=new URL(request.url);
-const isMe=url.pathname==='/api/me';
-if(!isMe&&!Object.hasOwn(POST,url.pathname))return env.ASSETS.fetch(request);
-if(request.method!==(isMe?'GET':'POST'))return fail(405,'Method not allowed');
-if(!isMe&&request.headers.get('origin')!==url.origin)return fail(403,'Forbidden');
+if(!Object.hasOwn(ROUTES,url.pathname))return env.ASSETS.fetch(request);
+const route=ROUTES[url.pathname];
+if(!Object.hasOwn(route,request.method))return fail(405,'Method not allowed');
+if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fail(403,'Forbidden');
 const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
 if(missing.length)return fail(500,'إعداد الخادم غير مكتمل. الناقص: '+missing.join(' و '));
 try{
-if(!isMe)return await POST[url.pathname](request,env);
-const user=await sessionUser(request,env);
-return user?await account(env,user):fail(401,'سجّل دخولك أولاً');
+return await route[request.method](request,env);
 }catch(e){
 console.error(e);
 return fail(500,'صار خطأ في الخادم، حاول مرة ثانية');
