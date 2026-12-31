@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="frame-src about:">
 <meta name="theme-color" content="#10131d">
 <title>Enkidu AI</title>
 <link rel="manifest" href="/manifest.json">
@@ -29,6 +30,7 @@
 <div id="chatList"></div>
 <div class="dfoot">
 <button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
+<a id="openPosts" href="#posts">🌍 المنشورات</a>
 <div class="account">
 <a id="openProfile" href="#profile">
 <span id="accountAvatar" class="avatar"></span>
@@ -87,6 +89,8 @@
 <button id="editProfile" class="primary" onclick="editProfile(true)">تعديل</button>
 <button id="shareProfile" class="secondary">نسخ رابط ملفي العام</button>
 </div>
+<h3>الأعمال</h3>
+<div id="pPosts" class="grid"></div>
 </div>
 <form id="profileForm" class="pcard" hidden>
 <span id="eAvatar" class="avatar big"></span>
@@ -103,6 +107,74 @@
 <button id="saveProfile" class="primary" type="submit">حفظ</button>
 <button class="secondary" type="button" onclick="editProfile(false)">رجوع</button>
 </form>
+</section>
+
+<section id="posts" class="page" aria-labelledby="postsTitle" hidden>
+<div class="phead">
+<span id="postsTitle"></span>
+<button class="close" onclick="closeProfile()" aria-label="إغلاق">✕</button>
+</div>
+<div id="postsMsg" class="pagemsg" role="status"></div>
+<div id="feed" class="feed" hidden></div>
+<article id="post" class="feed" hidden>
+<button id="postBack" class="linkbtn" type="button">→ رجوع</button>
+<a id="postAuthor" class="author"></a>
+<h2 id="postTitle" dir="auto"></h2>
+<p id="postDesc" class="desc" dir="auto"></p>
+<a id="postRemix" class="linkbtn"></a>
+<small id="postInfo"></small>
+<div id="postDoc" class="msg doc" dir="auto"></div>
+<button id="postRun" class="primary" type="button">▶ تشغيل</button>
+<div class="prow">
+<button id="postLike" class="secondary" type="button"></button>
+<button id="postEdit" class="secondary" type="button">✏️ عدّل عليه</button>
+</div>
+<div class="prow">
+<button id="postReport" class="secondary" type="button">🚩 بلاغ</button>
+<button id="postDelete" class="secondary danger" type="button">🗑 حذف</button>
+</div>
+<form id="reportForm" class="fields" hidden>
+<label for="reportReason">سبب البلاغ</label>
+<textarea id="reportReason" dir="auto" rows="2" minlength="3" maxlength="300" required></textarea>
+<button class="primary" type="submit">إرسال البلاغ</button>
+</form>
+<h3 id="commentsTitle"></h3>
+<form id="commentForm" class="fields">
+<textarea id="commentText" dir="auto" rows="2" maxlength="500" placeholder="اكتب تعليقاً..." aria-label="اكتب تعليقاً" required></textarea>
+<button class="primary" type="submit">تعليق</button>
+</form>
+<div id="commentList"></div>
+</article>
+</section>
+
+<section id="publish" class="page top" aria-labelledby="publishTitle" hidden>
+<div class="phead">
+<span id="publishTitle">نشر العمل</span>
+<button class="close" onclick="closePublish()" aria-label="إغلاق">✕</button>
+</div>
+<div id="publishMsg" class="pagemsg" role="alert"></div>
+<form id="publishForm" class="pcard fields">
+<label for="workTitle">العنوان</label>
+<input id="workTitle" type="text" dir="auto" minlength="3" maxlength="60" required>
+<label for="workDesc">الوصف (اختياري)</label>
+<textarea id="workDesc" dir="auto" rows="3" maxlength="200"></textarea>
+<label for="workVisibility">من يقدر يشوفه؟</label>
+<select id="workVisibility">
+<option value="public">عام</option>
+<option value="friends">أصدقاء فقط (إلك وحدك حالياً)</option>
+<option value="private">خاص</option>
+</select>
+<small>نظام الأصدقاء ما موجود بعد، فمنشور "أصدقاء فقط" تشوفه أنت وحدك إلى أن ينضاف. ومن يشوف المنشور يقدر يشوف الكود ويعدّل على نسخة منه.</small>
+<button id="publishSubmit" class="primary" type="submit">نشر</button>
+</form>
+</section>
+
+<section id="player" class="top" aria-labelledby="playerTitle" hidden>
+<div class="phead">
+<span id="playerTitle" dir="auto"></span>
+<button class="close" onclick="closePlayer()" aria-label="إغلاق">✕</button>
+</div>
+<div id="stage"></div>
 </section>
 
 <script src="app.js"></script>
