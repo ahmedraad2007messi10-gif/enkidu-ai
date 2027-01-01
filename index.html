@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="frame-src about:">
-<meta name="theme-color" content="#0d0e13">
+<meta name="theme-color" content="#000000">
 <title>Enkidu AI</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon-192.png" type="image/png">
@@ -12,6 +12,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Enkidu">
+<script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -31,6 +32,10 @@
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16"/></symbol>
 <symbol id="i-friends" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.5"/><path d="M3 19c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.500M15.5 5.800a3.5 3.5 0 0 1 0 6.400M17.5 15c2 .6 3.2 2 3.5 4"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.500 4.500a8 8 0 1 0 10 10z"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.5"/></symbol>
 <symbol id="i-html" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="5.5"/><path d="M8 10.500v4M6 12.500h4M15.5 11.500h.01M17.5 13.500h.01"/></symbol>
 <symbol id="i-svg" viewBox="0 0 24 24"><path d="M4 18l5-7 4 5 2.5-3L20 18z"/><circle cx="16" cy="7.5" r="1.8"/></symbol>
@@ -130,6 +135,7 @@
 <div id="pOwn">
 <small id="pXp"></small>
 <button id="editProfile" class="secondary" onclick="editProfile(true)"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>تعديل الملف</button>
+<a class="secondary" href="#settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>الإعدادات</a>
 </div>
 <h2 class="sr">الأعمال</h2>
 <div id="pPosts" class="grid"></div>
@@ -154,6 +160,22 @@
 <small>الاسم والنبذة والصورة والغلاف والمستوى والرتبة يراها أي شخص عنده رابط ملفك، ويقدر أي عضو يلقاك بالبحث عن اسم العرض.</small>
 <button id="saveProfile" class="primary" type="submit">حفظ</button>
 <button class="secondary" type="button" onclick="editProfile(false)">رجوع</button>
+</form>
+</section>
+
+<section id="settings" class="page" aria-labelledby="settingsTitle" hidden>
+<div class="phead">
+<a class="iconbtn" href="#profile" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
+<h1 id="settingsTitle">الإعدادات</h1>
+</div>
+<form id="themeForm" class="fields">
+<fieldset>
+<legend>المظهر</legend>
+<label class="choice"><input type="radio" name="theme" value="auto"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span><b>تلقائي</b><small>يتبع إعداد جهازك</small></span></label>
+<label class="choice"><input type="radio" name="theme" value="light"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg><span><b>فاتح</b><small>خلفية بيضاء ونص أسود</small></span></label>
+<label class="choice"><input type="radio" name="theme" value="dark"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span><b>ليلي</b><small>خلفية سوداء ونص أبيض</small></span></label>
+</fieldset>
+<small>ينحفظ اختيارك على هذا الجهاز فقط.</small>
 </form>
 </section>
 

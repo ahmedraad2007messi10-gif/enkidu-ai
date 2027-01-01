@@ -1,5 +1,5 @@
 const CACHE='enkidu-v1';
-const SHELL=['/','/style.css','/app.js','/icon.svg','/manifest.json'];
+const SHELL=['/','/style.css','/theme.js','/app.js','/icon.svg','/manifest.json'];
 
 self.addEventListener('install',e=>{
 e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));
