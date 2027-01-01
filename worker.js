@@ -11,6 +11,8 @@ const AVATAR_MAX=100*1024;
 const COVER_WIDTH=960;
 const COVER_HEIGHT=400;
 const COVER_MAX=200*1024;
+const FRIEND_REQUESTS_PER_DAY=20;
+const MAX_FRIENDS=500;
 const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
@@ -34,9 +36,13 @@ covers: التفاصيل في migrations/0003_covers.sql */
 
 const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank';
 
-// من يحق له رؤية المنشور؟ ?1 هو رقم المشاهد (أو null للزائر).
-// "أصدقاء فقط" يراه صاحبه وحده إلى أن يُضاف نظام أصدقاء، وعندها يُضاف شرطه هنا فقط
-const VISIBLE="(p.visibility='public' OR p.user_id=?1)";
+// من يحق له رؤية المنشور p؟ ?1 هو رقم المشاهد (أو null للزائر). كل استعلامات المنشورات تمر من هنا.
+// علامة + تمنع SQLite من استخدام فهرس لهذه الشروط، حتى تمشي التغذية على فهرس الوقت posts_recent وتقرأ صفحة واحدة فقط
+function visible(p){
+return `(+${p}.visibility='public' OR +${p}.user_id=?1 OR (+${p}.visibility='friends' AND EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted'
+AND ((f.requester_id=?1 AND f.addressee_id=${p}.user_id) OR (f.requester_id=${p}.user_id AND f.addressee_id=?1)))))`;
+}
+const VISIBLE=visible('p');
 const POST_COLUMNS=`p.id,p.type,p.title,p.description,p.visibility,p.created_at,p.user_id=?1 AS mine,
 a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,
 (SELECT COUNT(*) FROM likes WHERE post_id=p.id) AS likes,
@@ -44,11 +50,11 @@ a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a
 EXISTS(SELECT 1 FROM likes WHERE post_id=p.id AND user_id=?1) AS liked`;
 const POST_TABLES=' FROM posts p LEFT JOIN profiles a ON a.user_id=p.user_id ';
 
-// كل منشور عُدّل من منشور آخر ينتمي لنفس السلالة. هذا يصعد من p إلى أصلها عبر المنشورات العامة
+// كل منشور عُدّل من منشور آخر ينتمي لنفس السلالة. هذا يصعد من p إلى أصلها عبر ما يحق للمشاهد رؤيته
 const ROOT=`,(WITH RECURSIVE up(id,parent,n) AS (SELECT p.id,p.remix_of,0 UNION ALL
-SELECT q.id,q.remix_of,up.n+1 FROM up JOIN posts q ON q.id=up.parent WHERE q.visibility='public' AND up.n<50)
+SELECT q.id,q.remix_of,up.n+1 FROM up JOIN posts q ON q.id=up.parent WHERE ${visible('q')} AND up.n<50)
 SELECT id FROM up ORDER BY n DESC LIMIT 1) AS root,
-EXISTS(SELECT 1 FROM posts q WHERE q.remix_of=p.id AND q.visibility='public') AS grown`;
+EXISTS(SELECT 1 FROM posts q WHERE q.remix_of=p.id AND ${visible('q')}) AS grown`;
 const FAMILY_MAX=40;
 
 const db={
@@ -80,12 +86,12 @@ cover:(env,publicId)=>env.DB.prepare('SELECT c.image FROM covers c JOIN profiles
 coverTime:(env,publicId)=>env.DB.prepare('SELECT c.updated_at FROM covers c JOIN profiles p ON p.user_id=c.user_id WHERE p.public_id=?1').bind(publicId).first(),
 saveCover:(env,id,bytes)=>env.DB.prepare('INSERT INTO covers (user_id,image,updated_at) VALUES (?1,?2,?3) ON CONFLICT (user_id) DO UPDATE SET image=excluded.image,updated_at=excluded.updated_at').bind(id,bytes,Date.now()).run(),
 deleteCover:(env,id)=>env.DB.prepare('DELETE FROM covers WHERE user_id=?1').bind(id).run(),
-// التغذية العامة، أو أعمال مستخدم واحد إذا انطلب author
+// التغذية (العام ومنشورات الأصدقاء)، أو أعمال مستخدم واحد إذا انطلب author
 posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLUMNS+(author?'':ROOT)+POST_TABLES+'WHERE '+
-(author?VISIBLE+' AND p.user_id=(SELECT user_id FROM profiles WHERE public_id=?5)':"p.visibility='public' AND ?5 IS NULL")+
+(author?VISIBLE+' AND p.user_id=(SELECT user_id FROM profiles WHERE public_id=?5)':"p.visibility<>'private' AND "+VISIBLE+' AND ?5 IS NULL')+
 ' AND (p.created_at,p.id)<(?2,?3) ORDER BY p.created_at DESC,p.id DESC LIMIT ?4').bind(viewer,before.time,before.id,PAGE_SIZE+1,author).all()).results,
 post:(env,viewer,id)=>env.DB.prepare('SELECT '+POST_COLUMNS+',p.content,r.id AS remix_id,r.title AS remix_title'+POST_TABLES+
-"LEFT JOIN posts r ON r.id=p.remix_of AND (r.visibility='public' OR r.user_id=?1) WHERE p.id=?2 AND "+VISIBLE).bind(viewer,id).first(),
+"LEFT JOIN posts r ON r.id=p.remix_of AND "+visible('r')+' WHERE p.id=?2 AND '+VISIBLE).bind(viewer,id).first(),
 // سلالة المنشور: يصعد إلى الأصل ثم ينزل لكل ما تفرّع منه، والمخفي عن المشاهد لا يظهر ولا يُعبر منه
 family:async(env,viewer,id)=>(await env.DB.prepare(`WITH RECURSIVE up(id,parent,n) AS (
 SELECT p.id,p.remix_of,0 FROM posts p WHERE p.id=?2 AND ${VISIBLE} UNION ALL
@@ -182,7 +188,11 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
+let requests=0;
+try{
+requests=await friendsDb.incoming(env,user.id);
+}catch(e){console.error(e);}
+return json({username:user.username,requests,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
 }
 
 async function register(request,env){
@@ -533,6 +543,130 @@ await db.report(env,user.id,id,reason);
 return json({ok:true},201);
 });
 
+/* ---------- الأصدقاء ----------
+جدول friendships: التفاصيل في migrations/0004_friendships.sql
+عداد الطلبات اليومي محفوظ في usage بمفتاح day='friends:التاريخ'، منفصل عن عداد الرسائل،
+حتى ما يرجع الرصيد إذا أُلغي الطلب أو رُفض */
+
+const PAIR='min(requester_id,addressee_id)=min(?1,?2) AND max(requester_id,addressee_id)=max(?1,?2)';
+
+function friendCount(param){
+return "(SELECT COUNT(*) FROM friendships WHERE status='accepted' AND (requester_id="+param+' OR addressee_id='+param+'))';
+}
+
+// توحيد الحروف المتشابهة حتى البحث عن "احمد" يلقى "أحمد"
+function foldSql(value){
+return [['أ','ا'],['إ','ا'],['آ','ا'],['ة','ه'],['ى','ي']].reduce((sql,[from,to])=>"replace("+sql+",'"+from+"','"+to+"')",'lower('+value+')');
+}
+
+// في كل العمليات: ?1 = صاحب الطلب الحالي، ?2 = الطرف الآخر
+const friendsDb={
+userId:async(env,publicId)=>{
+const r=await env.DB.prepare('SELECT user_id FROM profiles WHERE public_id=?1').bind(publicId).first();
+return r?r.user_id:null;
+},
+// ينفّذ التعديلات (إن وجدت) ويرجع العلاقة بعدها، كلها بعملية واحدة
+relation:async(env,me,other,changes=[])=>{
+const row=(await env.DB.batch([
+...changes,
+env.DB.prepare('SELECT (SELECT status FROM friendships WHERE '+PAIR+') AS status,(SELECT requester_id FROM friendships WHERE '+PAIR+') AS requester_id,'+friendCount('?1')+' AS my_friends').bind(me,other)
+])).pop().results[0];
+let state='none';
+if(me===other)state='self';
+else if(row.status==='accepted')state='friends';
+else if(row.status)state=row.requester_id===me?'outgoing':'incoming';
+return {state,full:row.my_friends>=MAX_FRIENDS};
+},
+// كل الشروط داخل الإضافة نفسها حتى ما تتجاوزها الطلبات المتزامنة
+add:(env,me,other)=>{
+const id=crypto.randomUUID();
+const day='friends:'+today();
+return friendsDb.relation(env,me,other,[
+env.DB.prepare('INSERT INTO profiles (user_id) VALUES (?1) ON CONFLICT (user_id) DO NOTHING').bind(me),
+env.DB.prepare("INSERT INTO friendships (id,requester_id,addressee_id,status,created_at) SELECT ?3,?1,?2,'pending',?4 WHERE ?1<>?2 AND NOT EXISTS (SELECT 1 FROM friendships WHERE "+PAIR+') AND '+friendCount('?1')+'<?5 AND COALESCE((SELECT count FROM usage WHERE user_id=?1 AND day=?6),0)<?7').bind(me,other,id,Date.now(),MAX_FRIENDS,day,FRIEND_REQUESTS_PER_DAY),
+env.DB.prepare('INSERT INTO usage (user_id,day,count) SELECT ?1,?2,1 WHERE EXISTS (SELECT 1 FROM friendships WHERE id=?3) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1').bind(me,day,id)
+]);
+},
+accept:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("UPDATE friendships SET status='accepted' WHERE requester_id=?2 AND addressee_id=?1 AND status='pending' AND "+friendCount('?1')+'<?3 AND '+friendCount('?2')+'<?3').bind(me,other,MAX_FRIENDS)
+]),
+reject:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("DELETE FROM friendships WHERE requester_id=?2 AND addressee_id=?1 AND status='pending'").bind(me,other)
+]),
+cancel:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare("DELETE FROM friendships WHERE requester_id=?1 AND addressee_id=?2 AND status='pending'").bind(me,other)
+]),
+remove:(env,me,other)=>friendsDb.relation(env,me,other,[
+env.DB.prepare('DELETE FROM friendships WHERE '+PAIR+" AND status='accepted'").bind(me,other)
+]),
+lists:async(env,me)=>{
+const list=(join,where,order)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM friendships f JOIN profiles p ON p.user_id='+join+' WHERE '+where+' ORDER BY '+order+' LIMIT 500').bind(me);
+const r=await env.DB.batch([
+list('CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END',"f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1)",'p.display_name IS NULL,p.display_name'),
+list('f.requester_id',"f.status='pending' AND f.addressee_id=?1",'f.created_at DESC'),
+list('f.addressee_id',"f.status='pending' AND f.requester_id=?1",'f.created_at DESC')
+]);
+return r.map(x=>x.results);
+},
+incoming:async(env,me)=>(await env.DB.prepare("SELECT COUNT(*) AS n FROM friendships WHERE addressee_id=?1 AND status='pending'").bind(me).first()).n,
+search:async(env,me,text)=>(await env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE user_id<>?1 AND (public_id=lower(?2) OR instr('+foldSql('display_name')+','+foldSql('?2')+')>0) ORDER BY public_id=lower(?2) DESC,length(display_name),display_name LIMIT 20').bind(me,text).all()).results
+};
+
+// نفس معلومات الصفحة العامة مع المعرّف العام، بدون اسم المستخدم ولا رقمه
+function personView(p){
+return {...publicView(p),public_id:p.public_id};
+}
+
+async function getFriends(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const [friends,incoming,outgoing]=await friendsDb.lists(env,user.id);
+return json({friends:friends.map(personView),incoming:incoming.map(personView),outgoing:outgoing.map(personView)},200);
+}
+
+async function friendStatus(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+const other=id&&await friendsDb.userId(env,id);
+if(!other)return fail(404,'هذا المستخدم غير موجود');
+return json({state:(await friendsDb.relation(env,user.id,other)).state},200);
+}
+
+async function searchUsers(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const q=cleanText(new URL(request.url).searchParams.get('q')||'').replace(/\s+/g,' ').trim();
+const length=[...q].length;
+if(length<2||length>30)return fail(400,'اكتب من 2 إلى 30 حرفاً للبحث');
+return json({users:(await friendsDb.search(env,user.id,q)).map(personView)},200);
+}
+
+// الحالة المتوقعة بعد نجاح كل عملية
+const FRIEND_ACTIONS={add:'outgoing',accept:'friends',reject:'none',cancel:'none',remove:'none'};
+
+async function changeFriend(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const text=await request.text();
+let d=null;
+try{if(text.length<=500)d=JSON.parse(text);}catch(e){}
+if(!d||typeof d.id!=='string'||!/^[0-9a-f]{16}$/.test(d.id)||typeof d.action!=='string'||!Object.hasOwn(FRIEND_ACTIONS,d.action))return fail(400,'البيانات غير صحيحة');
+const other=await friendsDb.userId(env,d.id);
+if(!other)return fail(404,'هذا المستخدم غير موجود');
+if(other===user.id)return fail(400,'ما تقدر تضيف نفسك');
+
+const {state,full}=await friendsDb[d.action](env,user.id,other);
+if(state===FRIEND_ACTIONS[d.action])return json({state},200);
+if(d.action==='add'&&state==='none'){
+if(full)return fail(409,'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')','FRIENDS_FULL');
+return fail(429,'وصلت حد طلبات الصداقة لليوم ('+FRIEND_REQUESTS_PER_DAY+' طلب). ارجع باچر وحاول مرة ثانية.','FRIEND_REQUEST_LIMIT');
+}
+if(d.action==='add'&&state==='incoming')return fail(409,'هذا المستخدم أرسل لك طلب صداقة، تقدر تقبله');
+if(d.action==='accept'&&state==='incoming')return fail(409,full?'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')':'هذا المستخدم وصل الحد الأقصى للأصدقاء','FRIENDS_FULL');
+return fail(409,'تغيّرت حالة الصداقة، راجع الحالة الجديدة');
+}
+
 /* ---------- المحادثة ---------- */
 
 async function chat(request,env){
@@ -594,6 +728,9 @@ const ROUTES={
 '/api/public-profile':{GET:getPublicProfile},
 '/api/avatar':{GET:getAvatar},
 '/api/cover':{GET:getCover},
+'/api/friends':{GET:getFriends,POST:changeFriend},
+'/api/friends/status':{GET:friendStatus},
+'/api/users/search':{GET:searchUsers},
 '/api/posts':{GET:listPosts,POST:createPost},
 '/api/post':{GET:getPost,DELETE:deletePost},
 '/api/post/family':{GET:getFamily},

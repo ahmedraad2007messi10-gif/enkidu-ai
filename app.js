@@ -35,6 +35,7 @@ setMode(false);
 $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
 if(location.hash==='#profile')closeProfile();
+clearFriends();
 toggleDrawer(false);
 }
 
@@ -42,7 +43,7 @@ toggleDrawer(false);
 function askLogin(msg){
 showAuth(msg);
 closePublish();
-$('profile').hidden=$('posts').hidden=true;
+$('profile').hidden=$('posts').hidden=$('friends').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -65,6 +66,7 @@ save();
 render();
 }
 setProfile(account.profile);
+setRequests(account.requests);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 }
@@ -253,6 +255,7 @@ $('pCount').textContent=$('pLikes').textContent='–';
 $('pRank').textContent=p.rank;
 $('pBio').textContent=p.bio||(own?'ما كتبت نبذة بعد.':'');
 $('pOwn').hidden=!own;
+$('pFriend').hidden=true;
 // الحلقة حول الصورة = التقدم للمستوى التالي
 $('pRing').style.setProperty('--p',own?p.level_xp/p.level_need*100+'%':'0%');
 if(own){
@@ -280,7 +283,7 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
+// #profile = ملفي، و #friends = الأصدقاء، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
@@ -288,12 +291,19 @@ const own=location.hash==='#profile';
 closePlayer();
 closePublish();
 openPosts(ticket);
-const tab=own?'profile':other||/^#post/.test(location.hash)?'posts':'chat';
+const friends=location.hash==='#friends';
+const tab=own?'profile':friends?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
 document.querySelectorAll('#tabs a').forEach(a=>{
 if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
 else a.removeAttribute('aria-current');
 });
 $('profileBack').hidden=own;
+$('friends').hidden=!friends;
+if(friends){
+if(!user){$('friends').hidden=true;showAuth();return;}
+toggleDrawer(false);
+loadFriends();
+}
 $('profile').hidden=!own&&!other;
 if(!own&&!other)return;
 if(own&&!user){showAuth();return;}
@@ -308,6 +318,7 @@ if(own)setProfile(p);
 if(other)p.public_id=other[1];
 showProfile(p,own);
 listPosts($('pPosts'),own?p.public_id:other[1],ticket,own?'ما نشرت أي عمل بعد.':'لا توجد أعمال منشورة.',own);
+if(other)await loadFriendButton(p,ticket);
 }catch(e){
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
@@ -322,7 +333,7 @@ throw new Error('ما كدرت أتصل. تأكد من الإنترنت.');
 }
 const d=await r.json().catch(()=>({}));
 if(r.status===401)askLogin(user?'انتهت جلستك، سجّل دخولك من جديد':'سجّل دخولك أولاً');
-if(!r.ok)throw new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية');
+if(!r.ok)throw Object.assign(new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية'),{status:r.status});
 return d;
 }
 
@@ -446,6 +457,181 @@ t.timer=setTimeout(()=>{t.hidden=true;},2000);
 }
 
 window.addEventListener('hashchange',openFromLink);
+
+/* ---------- الأصدقاء ---------- */
+
+let friendsRequest=0;
+let searchRequest=0;
+
+function setRequests(n){
+$('friendBadge').textContent=n>99?'99+':n||'';
+$('friendBadge').hidden=!n;
+}
+
+// يمسح بيانات الحساب السابق من الصفحة
+function clearFriends(){
+friendsRequest++;
+searchRequest++;
+setRequests(0);
+$('searchForm').reset();
+$('searchSubmit').disabled=false;
+$('searchResults').replaceChildren();
+$('friendLists').replaceChildren();
+$('friendsMsg').textContent='';
+}
+
+function sendFriendAction(id,action){
+return profileApi('/api/friends',sendJson({id,action}));
+}
+
+function personLink(p,cls){
+const a=el('a',cls);
+a.href='#u/'+p.public_id;
+const pic=el('span','avatar');
+drawAvatar(pic,p);
+const who=el('span','who');
+const name=el('b','',p.display_name||NO_NAME);
+name.dir='auto';
+who.append(name,el('small','level','المستوى '+p.level));
+a.append(pic,who);
+return a;
+}
+
+function personRow(p,actions){
+const row=el('div','person');
+row.appendChild(personLink(p,'author'));
+actions.forEach(([text,action,cls])=>{
+const b=el('button',cls||'',text);
+b.type='button';
+b.onclick=()=>changeFromList(p.public_id,action);
+row.appendChild(b);
+});
+return row;
+}
+
+function friendSection(title,people,draw,cls){
+const box=el('section');
+const list=el('div',cls||'');
+list.append(...people.map(draw));
+box.append(el('h2','',title+' ('+people.length+')'),list);
+return box;
+}
+
+async function loadFriends(message){
+const ticket=++friendsRequest;
+const box=$('friendLists');
+if(!box.firstChild)box.replaceChildren(el('p','pagemsg','جاري التحميل...'));
+$('friendsMsg').textContent=message||'';
+try{
+const d=await profileApi('/api/friends');
+if(ticket!==friendsRequest)return;
+setRequests(d.incoming.length);
+const parts=[];
+if(d.incoming.length)parts.push(friendSection('وصلك طلب صداقة',d.incoming,p=>personRow(p,[['قبول','accept','yes'],['رفض','reject']])));
+if(d.friends.length)parts.push(friendSection('أصدقائي',d.friends,p=>personLink(p,'pal'),'pals'));
+if(d.outgoing.length)parts.push(friendSection('بانتظار الرد',d.outgoing,p=>personRow(p,[['إلغاء','cancel']])));
+if(!d.friends.length){
+const e=el('div','empty');
+e.append(icon('friends'),el('p','','ما عندك أصدقاء بعد. ابحث عن شخص تعرفه، أو أرسل رابط حسابك ليضيفك.'));
+if(profile){
+const b=el('button','primary','مشاركة حسابي');
+b.onclick=()=>shareLink('#u/'+profile.public_id,profile.display_name||NO_NAME);
+e.appendChild(b);
+}
+parts.push(e);
+}
+box.replaceChildren(...parts);
+}catch(e){
+if(ticket===friendsRequest)box.replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+async function changeFromList(id,action){
+const ticket=++friendsRequest;
+$('friendLists').querySelectorAll('button').forEach(b=>{b.disabled=true;});
+let message='';
+try{
+await sendFriendAction(id,action);
+}catch(e){
+message=e.message;
+}
+if(ticket===friendsRequest)await loadFriends(message);
+}
+
+$('searchForm').addEventListener('submit',async e=>{
+e.preventDefault();
+if($('searchSubmit').disabled)return;
+const ticket=++searchRequest;
+const text=$('searchText').value.trim();
+const link=text.match(/#u\/([0-9a-f]{16})$/); // يقبل لصق رابط الحساب كاملاً
+const box=$('searchResults');
+$('searchSubmit').disabled=true;
+box.replaceChildren(el('p','pagemsg','جاري البحث...'));
+try{
+const d=await profileApi('/api/users/search?q='+encodeURIComponent(link?link[1]:text));
+if(ticket!==searchRequest)return;
+box.replaceChildren(d.users.length?friendSection('نتائج البحث',d.users,p=>personRow(p,[])):el('p','pagemsg','ما لقينا أحد بهذا الاسم.'));
+}catch(err){
+if(ticket===searchRequest)box.replaceChildren(el('p','pagemsg',err.message));
+}
+if(ticket===searchRequest)$('searchSubmit').disabled=false;
+});
+
+$('searchText').addEventListener('input',e=>{
+if(e.target.value)return;
+searchRequest++;
+$('searchSubmit').disabled=false;
+$('searchResults').replaceChildren();
+});
+
+// أزرار كل حالة بالبروفايل: [النص، العملية]
+const FRIEND_BUTTONS={
+none:[['إضافة صديق','add']],
+outgoing:[null,['إلغاء طلب الصداقة','cancel']],
+incoming:[['قبول الصداقة','accept'],['رفض','reject']],
+friends:[null,['إلغاء الصداقة','remove']]
+};
+
+function drawFriendButton(p,state,ticket){
+const buttons=FRIEND_BUTTONS[state];
+$('pFriend').hidden=!buttons;
+if(!buttons)return;
+[$('friendMain'),$('friendOther')].forEach((b,i)=>{
+b.hidden=!buttons[i];
+b.disabled=false;
+if(!buttons[i])return;
+const [text,action]=buttons[i];
+b.textContent=text;
+b.onclick=()=>changeFromProfile(p,action,ticket);
+});
+// الصداقة = ختمان متصلان
+const bond=$('pBond');
+bond.hidden=state!=='friends'||!profile;
+if(!bond.hidden)bond.replaceChildren(seal(p.public_id,p.level),seal(profile.public_id,profile.level),el('span','','أنتما صديقان'));
+}
+
+// الزائر بدون حساب يشوف زر الإضافة، والضغط عليه يطلب تسجيل الدخول
+async function loadFriendButton(p,ticket){
+let state='none';
+if(user)state=(await profileApi('/api/friends/status?id='+p.public_id)).state;
+if(ticket===profileRequest)drawFriendButton(p,state,ticket);
+}
+
+async function changeFromProfile(p,action,ticket){
+if(!user){askLogin('سجّل دخولك حتى تضيف أصدقاء');return;}
+if(action==='remove'&&!confirm('تلغي الصداقة؟ ما راح يشوف أحدكما منشورات "أصدقاء فقط" للآخر.'))return;
+$('friendMain').disabled=$('friendOther').disabled=true;
+$('profileMsg').textContent='';
+try{
+await sendFriendAction(p.public_id,action);
+// القبول والإلغاء يغيّران الأعمال الظاهرة لك، فنحدّث الصفحة كلها
+if(ticket===profileRequest)openFromLink();
+}catch(e){
+if(ticket!==profileRequest||e.status===401)return;
+$('profileMsg').textContent=e.message;
+await loadFriendButton(p,ticket).catch(()=>{$('friendMain').disabled=$('friendOther').disabled=false;});
+}
+}
 
 /* ---------- المنشورات ---------- */
 
@@ -611,7 +797,7 @@ function gridItem(p){
 const a=el('a','tile');
 a.href='#post/'+p.id;
 a.setAttribute('aria-label',p.title+(p.visibility==='public'?'':' ('+VISIBILITY[p.visibility]+')'));
-a.append(preview(()=>postWork(p.id)),icon(p.visibility==='public'?p.type:'lock'));
+a.append(preview(()=>postWork(p.id)),icon({public:p.type,friends:'friends',private:'lock'}[p.visibility]));
 return a;
 }
 
@@ -691,7 +877,7 @@ now=i;
 const p=list[i];
 title.href='#post/'+p.id;
 name.textContent=p.title;
-step.textContent=list.length>1?stepOf(list,i):'';
+step.textContent=[p.visibility==='public'?'':VISIBILITY[p.visibility],list.length>1?stepOf(list,i):''].filter(Boolean).join(' · ');
 desc.textContent=p.description;
 desc.hidden=!p.description;
 if(line.firstChild)line.firstChild.mark(i);
@@ -714,6 +900,7 @@ talk.append(icon('chat'),String(p.comments));
 const share=el('button','act');
 share.setAttribute('aria-label','مشاركة');
 share.appendChild(icon('share'));
+share.hidden=p.visibility!=='public'; // رابط العمل المخفي لا يفتح عند الغرباء
 share.onclick=()=>shareLink('#post/'+p.id,p.title);
 const edit=el('button','act grow');
 edit.append(icon('edit'),'عدّل عليه');
@@ -981,6 +1168,8 @@ if(new Blob([work.content]).size>WORK_MAX){alert('حجم العمل أكبر م�
 const source=cur().source;
 pending={type:work.type,content:work.content,remix_of:source?source.id:null};
 $('publishForm').reset();
+// التعديل على عمل غير عام لا يُنشر للعامة إلا إذا اختار المستخدم ذلك بنفسه
+if(source&&source.visibility&&source.visibility!=='public')$('publishForm').elements.visibility.value=source.visibility;
 $('publishMsg').textContent='';
 const shot=el('div','media');
 shot.appendChild(preview(async()=>work));
@@ -1019,7 +1208,7 @@ if(busy)return stop('انتظر حتى يكتمل رد المساعد الحال
 if(JSON.stringify(p.content).length>150000)return stop('هذا العمل كبير وما يكدر المساعد يعدّل عليه.');
 const old=state;
 const c=newChatObj();
-c.source={id:p.id,title:p.title,type:p.type,content:p.content};
+c.source={id:p.id,visibility:p.visibility,title:p.title,type:p.type,content:p.content};
 state={chats:[...state.chats.filter(x=>x.messages.length),c],current:c.id};
 try{
 save();
@@ -1491,7 +1680,7 @@ document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
 if(!$('player').hidden)closePlayer();
 else if(!$('publish').hidden)closePublish();
-else if(!$('profile').hidden||!$('posts').hidden)closeProfile();
+else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden)closeProfile();
 else toggleDrawer(false);
 });
 

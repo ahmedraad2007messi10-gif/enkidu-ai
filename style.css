@@ -278,3 +278,26 @@ legend{padding:0 0 8px}
 #post .dock{margin:14px 16px 10px}
 #eAvatar{margin-top:12px}
 #toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%);z-index:130;padding:10px 20px;border-radius:99px;background:var(--ink);color:var(--bg);font-weight:600;white-space:nowrap}
+
+/* الأصدقاء */
+#tabs a{position:relative}
+#friendBadge{position:absolute;top:5px;inset-inline-start:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--red);color:#22060c;font-size:12px;font-weight:600;line-height:18px;text-align:center}
+#searchForm{display:flex;align-items:center;gap:8px;margin:4px auto 10px;width:calc(100% - 32px);max-width:468px;padding:5px 14px 5px 5px;border-radius:18px;background:var(--card);border:1px solid var(--line)}
+#searchForm:focus-within{border-color:var(--brand)}
+#searchForm .i{color:var(--soft);width:21px;height:21px}
+#searchText{flex:1;min-width:0;height:42px;border:0;outline:0;background:none}
+#searchSubmit{min-height:42px;padding:0 18px;border-radius:13px;background:var(--card2);font-weight:600}
+#friends h2{margin:0;padding:16px 16px 8px;font-size:17px}
+.person{display:flex;align-items:center;gap:8px;padding:8px 16px}
+.person .author{flex:1}
+.person button{min-height:44px;padding:0 16px;border-radius:14px;background:var(--card2);font-weight:600}
+.person button.yes{background:var(--fill);color:#fff}
+.pals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 16px 20px}
+.pal{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 8px 12px;border-radius:22px;background:var(--card);text-align:center}
+.pal .avatar{width:64px;height:64px;font-size:26px}
+.pal .who{max-width:100%}
+#pFriend{padding:12px 16px 0}
+#pBond{display:flex;align-items:center;gap:0;margin-bottom:12px;color:var(--soft)}
+#pBond .seal{width:36px;height:36px;border-radius:30%;box-shadow:0 0 0 3px var(--bg)}
+#pBond .seal+.seal{margin-inline-start:-9px}
+#pBond span{margin-inline-start:12px}
