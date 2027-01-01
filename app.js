@@ -43,7 +43,9 @@ toggleDrawer(false);
 function askLogin(msg){
 showAuth(msg);
 closePublish();
-$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
+closeStoryNew();
+closeStory();
+$('library').hidden=$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -236,7 +238,10 @@ $('accountLevel').hidden=!level;
 }
 
 function setProfile(p){
+const changed=(profile&&profile.public_id)!==(p&&p.public_id);
 profile=p||null;
+// الشريط يحتاج الملف، وقد تفتح صفحة المنشورات قبل وصوله
+if(p&&changed&&location.hash==='#posts')loadStories(profileRequest);
 $('accountName').textContent=(p&&p.display_name)||user;
 drawAvatar($('accountAvatar'),p);
 setLevel(p&&p.level);
@@ -256,6 +261,8 @@ $('pRank').textContent=p.rank;
 $('pBio').textContent=p.bio||(own?'ما كتبت نبذة بعد.':'');
 $('pOwn').hidden=!own;
 $('pFriend').hidden=true;
+$('pStory').hidden=true;
+$('pRing').classList.remove('live','fresh');
 // الحلقة حول الصورة = التقدم للمستوى التالي
 $('pRing').style.setProperty('--p',own?p.level_xp/p.level_need*100+'%':'0%');
 if(own){
@@ -283,18 +290,20 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #settings = الإعدادات، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
+// #profile = ملفي، و #settings = الإعدادات، و #library = مكتبة أعمالي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
 closePlayer();
 closePublish();
+closeStoryNew();
+closeStory();
 openPosts(ticket);
 const friends=location.hash==='#friends';
 const dm=location.hash.match(/^#chat\/([0-9a-f]{16})$/);
 const settings=location.hash==='#settings';
-const tab=own||settings?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
+const tab=own||settings||location.hash==='#library'?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
 document.querySelectorAll('#tabs a').forEach(a=>{
 if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
 else a.removeAttribute('aria-current');
@@ -302,6 +311,13 @@ else a.removeAttribute('aria-current');
 $('profileBack').hidden=own;
 $('friends').hidden=!friends;
 $('settings').hidden=!settings;
+const library=location.hash==='#library';
+$('library').hidden=!library;
+if(library){
+if(!user){$('library').hidden=true;showAuth();return;}
+toggleDrawer(false);
+loadLibrary(ticket);
+}
 if(settings)toggleDrawer(false);
 $('dm').hidden=!dm;
 if(friends||dm){
@@ -324,7 +340,10 @@ if(own)setProfile(p);
 if(other)p.public_id=other[1];
 showProfile(p,own);
 listPosts($('pPosts'),own?p.public_id:other[1],ticket,own?'ما نشرت أي عمل بعد.':'لا توجد أعمال منشورة.',own);
-if(other)await loadFriendButton(p,ticket);
+if(other){
+loadProfileStory(p,ticket);
+await loadFriendButton(p,ticket);
+}
 }catch(e){
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
@@ -459,11 +478,15 @@ if(e.name==='AbortError')return;
 }
 }
 await copyText(url,{});
+toast('تم نسخ الرابط ✓');
+}
+
+function toast(text){
 const t=$('toast');
-t.textContent='تم نسخ الرابط ✓';
+t.textContent=text;
 t.hidden=false;
 clearTimeout(t.timer);
-t.timer=setTimeout(()=>{t.hidden=true;},2000);
+t.timer=setTimeout(()=>{t.hidden=true;},2600);
 }
 
 window.addEventListener('hashchange',openFromLink);
@@ -1222,6 +1245,8 @@ if(!one&&!all)return;
 toggleDrawer(false);
 $('postsTitle').textContent=one?'المنشور':'المنشورات';
 $('feed').hidden=!all;
+$('stories').hidden=true;
+if(all&&profile)loadStories(ticket);
 $('posts').classList.toggle('full',!!one);
 $('postBack').hidden=!one;
 $('post').hidden=true;
@@ -1351,6 +1376,11 @@ showComments();
 const WORK_HEAD='<!DOCTYPE html><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; form-action \'none\'; base-uri \'none\'"><meta name="viewport" content="width=device-width, initial-scale=1">';
 const SVG_STYLE='<style>html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#fff}svg{width:100%;height:100%}</style>';
 
+// النص أيضاً يُعرض داخل الإطار المعزول: بالستوري بلون حجر صاحبه، وبالمكتبة كورقة
+function textDoc(content,stone){
+return WORK_HEAD+'<style>html,body{min-height:100%;margin:0}body{box-sizing:border-box;min-height:100vh;display:flex;flex-direction:column;justify-content:center;padding:40px 30px;background:'+stone[0]+';color:'+stone[1]+';font:'+(content.length<280?'600 27px':'18px')+'/1.7 system-ui,sans-serif;overflow-wrap:anywhere}a{color:inherit}pre{overflow:auto;direction:ltr;font-size:14px}button{display:none}.codebar{font-size:13px}</style><body dir="auto">'+md(content)+'</body>';
+}
+
 function frameDoc(work){
 return WORK_HEAD+(work.type==='svg'?SVG_STYLE+work.content.replace(/^<\?xml[^>]*>/,''):work.content);
 }
@@ -1360,7 +1390,7 @@ const frame=document.createElement('iframe');
 frame.setAttribute('sandbox','allow-scripts');
 frame.referrerPolicy='no-referrer';
 frame.title='العمل';
-frame.srcdoc=frameDoc(work);
+frame.srcdoc=work.type==='markdown'?textDoc(work.content,['#f6f3ec','#26232e']):frameDoc(work);
 frame.onload=()=>frame.focus();
 $('playerTitle').textContent=work.title||TYPES[work.type];
 $('stage').replaceChildren(frame);
@@ -1429,6 +1459,424 @@ closeProfile();
 input.value='طوّر هذا العمل وأضف له تحسينات';
 sendMessage();
 }
+
+/* ---------- الستوري ---------- */
+
+/* مكتبة أعمالي: كل عمل يكتمل بالمحادثة يُحفظ وحده في الحساب */
+
+async function keepWorks(reply,ask){
+const title=ask.replace(/\s+/g,' ').trim();
+const found=findWorks(reply).works.filter(x=>new Blob([x.content]).size<=WORK_MAX);
+for(const [i,x] of found.entries()){
+try{
+const r=await fetch('/api/works',sendJson({type:x.type,content:x.content,title:(found.length>1?(i+1)+'. ':'')+title}));
+if(!r.ok)throw new Error();
+}catch(e){
+toast('ما انحفظ العمل بمكتبتك');
+return;
+}
+}
+}
+
+const myWorks=new Map(); // محتوى أعمالي للمعاينة
+
+function myWork(id){
+if(!myWorks.has(id)){
+if(myWorks.size>60)myWorks.delete(myWorks.keys().next().value);
+const x=profileApi('/api/work?id='+id);
+x.catch(()=>myWorks.delete(id));
+myWorks.set(id,x);
+}
+return myWorks.get(id);
+}
+
+function workMeta(x){return TYPES[x.type]+' · '+since(x.created_at);}
+
+function emptyLibrary(){
+const box=el('div','empty');
+box.append(icon('grid'),el('p','','مكتبتك فارغة. اطلب من Enkidu لعبة أو رسماً أو مستنداً، وينحفظ هنا وحده.'));
+const a=el('a','primary','اصنع عملاً الآن');
+a.href='#';
+a.onclick=closeStoryNew;
+box.appendChild(a);
+return box;
+}
+
+async function loadLibrary(ticket){
+const box=$('libraryList');
+box.replaceChildren(skeleton(true));
+$('libraryMsg').textContent='';
+let list;
+try{
+list=(await profileApi('/api/works')).works;
+}catch(e){
+if(ticket===profileRequest){box.replaceChildren();$('libraryMsg').textContent=e.message;}
+return;
+}
+if(ticket!==profileRequest)return;
+const draw=()=>{
+if(!list.length){box.replaceChildren(emptyLibrary());return;}
+const grid=el('div','shelf');
+grid.append(...list.map(x=>{
+const card=el('article','shelfitem');
+const shot=el('div','media');
+shot.appendChild(preview(()=>myWork(x.id)));
+const open=el('button','cover');
+open.type='button';
+open.setAttribute('aria-label','فتح '+x.title);
+open.onclick=async()=>{
+try{openPlayer(await myWork(x.id));}catch(e){$('libraryMsg').textContent=e.message;}
+};
+shot.appendChild(open);
+const info=el('div','shelfinfo');
+const text=el('div','who');
+const title=el('b','',x.title);
+title.dir='auto';
+text.append(title,el('small','',workMeta(x)));
+const del=el('button','iconbtn');
+del.type='button';
+del.setAttribute('aria-label','حذف '+x.title);
+del.appendChild(icon('trash'));
+del.onclick=async()=>{
+if(!confirm('تحذف هذا العمل من مكتبتك؟ المنشور أو الستوري الذي نشرته منه يبقى.'))return;
+del.disabled=true;
+try{
+await profileApi('/api/work?id='+x.id,{method:'DELETE'});
+myWorks.delete(x.id);
+list=list.filter(y=>y!==x);
+if(ticket===profileRequest)draw();
+}catch(e){
+del.disabled=false;
+$('libraryMsg').textContent=e.message;
+}
+};
+info.append(text,del);
+card.append(shot,info);
+return card;
+}));
+box.replaceChildren(el('p','pagemsg',list.length+' من 50. عند الامتلاء يُحذف الأقدم.'),grid);
+};
+draw();
+}
+
+/* شاشة "ستوري جديد": آخر عمل بالأعلى، وتحته بقية المكتبة */
+
+let viewer=null; // {groups:[{person,stories}],g,s,done} للعارض المفتوح
+let storyNewRequest=0;
+
+async function openStoryNew(){
+const ticket=++storyNewRequest;
+const box=$('storyPick');
+$('storyForm').reset();
+$('storyMsg').textContent='';
+$('storyBar').hidden=true;
+$('storyNew').hidden=false;
+$('storyNew').scrollTop=0;
+box.replaceChildren(el('p','pagemsg','جاري التحميل...'));
+let list;
+try{
+list=(await profileApi('/api/works')).works;
+}catch(e){
+if(ticket===storyNewRequest)box.replaceChildren(el('p','pagemsg',e.message));
+return;
+}
+if(ticket!==storyNewRequest)return;
+if(!list.length){box.replaceChildren(emptyLibrary());return;}
+const choice=(x,i)=>{
+const label=el('label','pick');
+const radio=el('input');
+radio.type='radio';
+radio.name='work';
+radio.value=x.id;
+radio.checked=!i;
+const shot=el('div','media');
+shot.append(preview(()=>myWork(x.id)),icon('check'));
+const text=el('div','who');
+const title=el('b','',x.title);
+title.dir='auto';
+text.append(title,el('small','',workMeta(x)));
+label.append(radio,shot,text);
+return label;
+};
+const [last,...rest]=list.map(choice);
+last.classList.add('latest');
+last.lastChild.prepend(el('small','level','آخر عمل سويته'));
+const parts=[last];
+if(rest.length){
+const grid=el('div','shelf three');
+grid.append(...rest);
+parts.push(el('h2','','مكتبة أعمالي'),grid);
+}
+box.replaceChildren(...parts);
+$('storyBar').hidden=false;
+}
+
+function closeStoryNew(){
+storyNewRequest++;
+$('storyNew').hidden=true;
+$('storyPick').replaceChildren();
+}
+
+$('storyForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const btn=$('storySubmit'),form=e.target.elements,ticket=storyNewRequest;
+if(btn.disabled)return;
+btn.disabled=true;
+$('storyMsg').textContent='جاري النشر...';
+try{
+await profileApi('/api/stories',sendJson({work_id:Number(form.work.value),visibility:form.visibility.value}));
+if(ticket===storyNewRequest){
+toast('نُشر الستوري، ويختفي بعد 24 ساعة');
+closeStoryNew();
+loadStories(profileRequest);
+}
+}catch(err){
+if(ticket===storyNewRequest)$('storyMsg').textContent=err.message;
+}
+btn.disabled=false;
+});
+
+function storyCircle(p,label,stories,open){
+const b=el('button','storyitem');
+b.type='button';
+b.setAttribute('role','listitem');
+const fresh=stories.some(s=>!s.seen&&!s.mine);
+const ring=el('span','storyring'+(stories.length?' live':'')+(fresh?' fresh':''));
+const pic=el('span','avatar');
+drawAvatar(pic,p);
+ring.appendChild(pic);
+const name=el('span','',label);
+name.dir='auto';
+b.append(ring,name);
+b.setAttribute('aria-label',label+(fresh?'، ستوري جديد':stories.length?'، ستوري':'، لا يوجد ستوري'));
+b.onclick=open;
+return b;
+}
+
+async function loadStories(ticket){
+const box=$('stories');
+let d;
+try{
+d=await profileApi('/api/stories');
+}catch(e){return;} // خلل الستوري ما يوقف المنشورات
+if(ticket!==profileRequest||!profile)return;
+const mine={person:profile,stories:d.mine};
+const live=d.friends.filter(p=>p.stories.length).map(p=>({person:p,stories:p.stories}));
+const draw=()=>{
+const add=el('button','storyitem');
+add.type='button';
+add.setAttribute('role','listitem');
+add.setAttribute('aria-label','ستوري جديد');
+const plus=el('span','storyring add');
+plus.appendChild(icon('plus'));
+add.append(plus,el('span','','ستوري جديد'));
+add.onclick=openStoryNew;
+const me=mine.stories.length?[storyCircle(profile,'ستوريك',mine.stories,()=>openStory([mine],0,draw))]:[];
+box.replaceChildren(add,...me,...d.friends.map(p=>storyCircle(p,p.display_name||NO_NAME,p.stories,()=>{
+const at=live.findIndex(g=>g.person===p&&g.stories.length);
+if(at<0)location.hash='#u/'+p.public_id;
+else openStory(live,at,draw);
+})));
+box.hidden=false;
+};
+draw();
+}
+
+// ستوري شخص واحد من ملفه: هنا يظهر ستوري "الجميع" لغير الأصدقاء
+async function loadProfileStory(p,ticket){
+let d;
+try{
+d=await profileApi('/api/stories?author='+p.public_id);
+}catch(e){return;}
+if(ticket!==profileRequest)return;
+const group={person:p,stories:d.stories};
+const draw=()=>{
+$('pStory').hidden=!group.stories.length;
+$('pRing').classList.toggle('live',!!group.stories.length);
+$('pRing').classList.toggle('fresh',group.stories.some(s=>!s.seen&&!s.mine));
+};
+$('pStory').onclick=()=>openStory([group],0,draw);
+draw();
+}
+
+// يبدأ من أول ستوري ما شفته
+function openStory(groups,g,done){
+viewer={groups,g,s:0,done};
+viewer.s=firstUnseen(groups[g]);
+$('story').hidden=false;
+showStory();
+$('storyNext').focus();
+}
+
+function firstUnseen(group){
+return Math.max(0,group.stories.findIndex(s=>!s.seen));
+}
+
+function closeStory(){
+if(!viewer)return;
+const done=viewer.done;
+viewer=null;
+closeSheet();
+$('story').hidden=true;
+$('storyStage').replaceChildren();
+done();
+}
+
+async function showStory(){
+closeSheet();
+const now=viewer,group=now.groups[now.g],s=group.stories[now.s];
+fillAuthor($('storyWho'),group.person,s.created_at);
+$('storyBars').replaceChildren(...group.stories.map((x,i)=>el('span',i<=now.s?'on':'')));
+$('storyDelete').hidden=!s.mine;
+$('storyViews').hidden=!s.mine;
+if(s.mine)drawViews(s);
+$('storyLike').hidden=s.mine||!user;
+drawStoryLike(s);
+const stage=$('storyStage');
+stage.replaceChildren(el('p','pagemsg','جاري التحميل...'));
+const current=()=>viewer===now&&now.groups[now.g]===group&&group.stories[now.s]===s;
+try{
+const work=await profileApi('/api/story?id='+s.id);
+if(!current())return;
+const frame=document.createElement('iframe');
+frame.setAttribute('sandbox','allow-scripts');
+frame.referrerPolicy='no-referrer';
+frame.title='ستوري';
+frame.srcdoc=work.type==='markdown'?textDoc(work.content,sealOf(group.person.public_id).stone):frameDoc(work);
+stage.replaceChildren(frame);
+if(!s.mine&&!s.seen&&user){
+s.seen=true;
+profileApi('/api/story/view?id='+s.id,{method:'POST'}).catch(()=>{});
+}
+}catch(e){
+if(!current())return;
+if(e.status===404)dropStory();
+else stage.replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+function drawViews(s){
+const b=$('storyViews');
+b.replaceChildren(icon('eye'),String(s.views),icon('heart'),String(s.likes));
+b.setAttribute('aria-label',s.views+' مشاهدة و'+s.likes+' إعجاب، عرض القائمة');
+}
+
+function drawStoryLike(s){
+$('storyLike').replaceChildren(icon('heart'));
+$('storyLike').setAttribute('aria-label','إعجاب');
+$('storyLike').setAttribute('aria-pressed',!!s.liked);
+}
+
+function currentStory(){return viewer&&viewer.groups[viewer.g].stories[viewer.s];}
+
+// قائمة المشاهدين: لصاحب الستوري فقط، والسيرفر يتحقق من ذلك
+async function openSheet(){
+const s=currentStory();
+if(!s||!s.mine||!$('storySheet').hidden)return;
+const box=$('viewerList');
+$('storySheet').hidden=false;
+box.replaceChildren(el('p','pagemsg','جاري التحميل...'));
+try{
+const d=await profileApi('/api/story/viewers?id='+s.id);
+if(currentStory()!==s)return;
+s.views=d.viewers.length>=500?Math.max(s.views,500):d.viewers.length;
+s.likes=d.viewers.length>=500?s.likes:d.viewers.filter(v=>v.liked).length;
+drawViews(s);
+$('sheetTitle').textContent='المشاهدات ('+s.views+')';
+box.replaceChildren(...d.viewers.map(v=>{
+const row=personLink(v,'author viewerrow');
+row.lastChild.lastChild.replaceWith(el('small','',since(v.viewed_at)));
+if(v.liked){
+const heart=el('span','liked');
+heart.setAttribute('role','img');
+heart.setAttribute('aria-label','أعجبه');
+heart.appendChild(icon('heart'));
+row.appendChild(heart);
+}
+return row;
+}));
+if(!d.viewers.length)box.replaceChildren(el('p','pagemsg','ما شافه أحد بعد.'));
+}catch(e){
+if(currentStory()===s)box.replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+function closeSheet(){
+$('storySheet').hidden=true;
+$('viewerList').replaceChildren();
+}
+
+// يشيل الستوري الحالي (انتهى أو انحذف) ويكمل للي بعده
+function dropStory(){
+const stories=viewer.groups[viewer.g].stories;
+stories.splice(viewer.s,1);
+if(viewer.s<stories.length)showStory();
+else{viewer.s--;moveStory(1);}
+}
+
+function moveStory(step){
+if(!viewer)return;
+const stories=viewer.groups[viewer.g].stories;
+if(stories[viewer.s+step]){viewer.s+=step;showStory();return;}
+let g=viewer.g+step;
+while(viewer.groups[g]&&!viewer.groups[g].stories.length)g+=step;
+if(viewer.groups[g]){
+viewer.g=g;
+viewer.s=step>0?firstUnseen(viewer.groups[g]):viewer.groups[g].stories.length-1;
+showStory();
+}else if(step>0)closeStory();
+}
+
+// السحب للأعلى يفتح قائمة المشاهدين، وللأسفل يغلقها
+let swipeFrom=null,swiped=false;
+$('story').addEventListener('touchstart',e=>{
+swiped=false;
+swipeFrom=$('viewerList').contains(e.target)?null:e.touches[0].clientY;
+},{passive:true});
+$('story').addEventListener('touchend',e=>{
+if(swipeFrom===null)return;
+const move=e.changedTouches[0].clientY-swipeFrom;
+swiped=Math.abs(move)>50;
+if(move<-50)openSheet();
+else if(move>50&&!$('storySheet').hidden)closeSheet();
+});
+function side(step){
+if(swiped){swiped=false;return;}
+if(!$('storySheet').hidden){closeSheet();return;}
+moveStory(step);
+}
+$('storyNext').onclick=()=>side(1);
+$('storyPrev').onclick=()=>side(-1);
+$('storyViews').onclick=openSheet;
+$('sheetClose').onclick=closeSheet;
+$('storyLike').onclick=async e=>{
+const btn=e.currentTarget,s=currentStory();
+if(btn.disabled||!s)return;
+btn.disabled=true;
+try{
+s.liked=(await profileApi('/api/story/like?id='+s.id,{method:s.liked?'DELETE':'POST'})).liked;
+if(currentStory()===s)drawStoryLike(s);
+}catch(err){toast(err.message);}
+btn.disabled=false;
+};
+$('storyClose').onclick=closeStory;
+$('storyDelete').onclick=async e=>{
+const btn=e.currentTarget,now=viewer,s=now.groups[now.g].stories[now.s];
+if(btn.disabled||!confirm('تحذف هذا الستوري؟'))return;
+btn.disabled=true;
+try{
+await profileApi('/api/story?id='+s.id,{method:'DELETE'});
+if(viewer===now&&now.groups[now.g].stories[now.s]===s)dropStory();
+}catch(err){toast(err.message);}
+btn.disabled=false;
+};
+
+// بالعربي التالي جهة اليسار
+document.addEventListener('keydown',e=>{
+if(!viewer||!$('storySheet').hidden)return;
+if(e.key==='ArrowLeft')moveStory(1);
+if(e.key==='ArrowRight')moveStory(-1);
+});
 
 /* ---------- اكتشاف الأعمال بالردود ---------- */
 
@@ -1856,6 +2304,7 @@ setAi(live,t);
 messages.scrollTop=messages.scrollHeight;
 });
 c.messages.push({role:'assistant',text:reply});
+keepWorks(reply,text);
 c.updated=Date.now();
 save();
 }catch(e){
@@ -1887,9 +2336,12 @@ sendMessage();
 
 document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
-if(!$('player').hidden)closePlayer();
+if(!$('storySheet').hidden)closeSheet();
+else if(!$('story').hidden)closeStory();
+else if(!$('storyNew').hidden)closeStoryNew();
+else if(!$('player').hidden)closePlayer();
 else if(!$('publish').hidden)closePublish();
-else if(!$('settings').hidden)location.hash='#profile';
+else if(!$('settings').hidden||!$('library').hidden)location.hash='#profile';
 else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden)closeProfile();
 else toggleDrawer(false);
 });

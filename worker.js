@@ -16,6 +16,10 @@ const MAX_FRIENDS=500;
 const MESSAGES_PER_DAY=500;
 const MESSAGE_MAX=1000;
 const MESSAGES_PAGE=50;
+const WORKS_KEPT=50;
+const WORKS_PER_DAY=200; // حماية من إغراق القاعدة، أعلى بكثير من حد رسائل المحادثة
+const STORIES_PER_DAY=10;
+const STORY_LIFE=24*3600*1000;
 const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
@@ -542,6 +546,194 @@ await db.report(env,user.id,id,reason);
 return json({ok:true},201);
 });
 
+/* ---------- مكتبة أعمالي ----------
+جدول works: التفاصيل في migrations/0006_works_stories.sql
+خاصة بصاحبها: كل استعلام يشترط user_id */
+
+const worksDb={
+// يحفظ العمل ويحذف الأقدم من آخر 50، بعملية واحدة
+save:(env,userId,d)=>env.DB.batch([
+env.DB.prepare('INSERT INTO works (user_id,title,type,content,created_at) VALUES (?1,?2,?3,?4,?5)').bind(userId,d.title,d.type,d.content,Date.now()),
+env.DB.prepare('DELETE FROM works WHERE user_id=?1 AND id<=(SELECT id FROM works WHERE user_id=?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)').bind(userId,WORKS_KEPT)
+]),
+list:async(env,userId)=>(await env.DB.prepare('SELECT id,title,type,created_at FROM works WHERE user_id=?1 ORDER BY id DESC').bind(userId).all()).results,
+one:(env,userId,id)=>env.DB.prepare('SELECT id,title,type,content FROM works WHERE id=?1 AND user_id=?2').bind(id,userId).first(),
+remove:(env,userId,id)=>env.DB.prepare('DELETE FROM works WHERE id=?1 AND user_id=?2 RETURNING id').bind(id,userId).first()
+};
+
+function workIdFrom(request){
+const id=new URL(request.url).searchParams.get('id')||'';
+return /^\d{1,15}$/.test(id)?Number(id):null;
+}
+
+async function listWorks(request,env){
+const user=await sessionUser(request,env);
+return user?json({works:await worksDb.list(env,user.id)},200):fail(401,'سجّل دخولك أولاً');
+}
+
+async function saveWork(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const d=await readJson(request,POST_MAX*3);
+if(!d||['type','title','content'].some(k=>typeof d[k]!=='string'))return fail(400,'البيانات غير صحيحة أو أكبر من المسموح');
+const content=d.content.trim();
+if(enc.encode(content).length>POST_MAX)return fail(413,'حجم العمل أكبر من 200KB');
+if(!validWork(d.type,content))return fail(415,'نوع العمل غير مدعوم أو الملف غير مكتمل');
+const title=[...oneLine(d.title)].slice(0,60).join('').trim()||'عمل بدون عنوان';
+if(!await db.takeMessage(env,user.id,'works:'+today(),WORKS_PER_DAY))return fail(429,'وصلت حد الحفظ اليومي بالمكتبة','WORK_LIMIT');
+await worksDb.save(env,user.id,{type:d.type,title,content});
+return json({ok:true},201);
+}
+
+async function getWorkOfMine(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=workIdFrom(request);
+const work=id&&await worksDb.one(env,user.id,id);
+return work?json(work,200):fail(404,'هذا العمل غير موجود بمكتبتك');
+}
+
+async function deleteWork(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=workIdFrom(request);
+return id&&await worksDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'هذا العمل غير موجود بمكتبتك');
+}
+
+/* ---------- الستوري ----------
+الجداول stories وstory_views وstory_likes: التفاصيل في migrations/0006_works_stories.sql
+الستوري نسخة من عمل بمكتبة صاحبه، فلا يتأثر إذا حُذف العمل من المكتبة.
+كل قراءة تشترط expires_at، فالمنتهي لا يظهر أبداً حتى قبل أن يُحذف */
+
+const STORY_VISIBLE=visible('s')+' AND s.expires_at>?2'; // ?1 = المشاهد، ?2 = الآن
+
+const storiesDb={
+purge:env=>env.DB.prepare('DELETE FROM stories WHERE expires_at<=?1').bind(Date.now()).run(),
+create:(env,userId,workId,visibility)=>env.DB.prepare('INSERT INTO stories (user_id,type,content,visibility,created_at,expires_at) SELECT user_id,type,content,?3,?4,?5 FROM works WHERE id=?2 AND user_id=?1 RETURNING id').bind(userId,workId,visibility,Date.now(),Date.now()+STORY_LIFE).first(),
+remove:(env,userId,id)=>env.DB.prepare('DELETE FROM stories WHERE id=?1 AND user_id=?2 RETURNING id').bind(id,userId).first(),
+// ستوريات شخص واحد. عدد المشاهدات والإعجابات يرجع لصاحبها فقط
+of:async(env,viewer,author)=>(await env.DB.prepare(`SELECT s.id,s.type,s.visibility,s.created_at,s.user_id=?1 AS mine,
+EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?1) AS seen,
+EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=s.id AND l.user_id=?1) AS liked,
+CASE WHEN s.user_id=?1 THEN (SELECT COUNT(*) FROM story_views v WHERE v.story_id=s.id) END AS views,
+CASE WHEN s.user_id=?1 THEN (SELECT COUNT(*) FROM story_likes l WHERE l.story_id=s.id) END AS likes
+FROM stories s WHERE s.user_id=?3 AND ${STORY_VISIBLE} ORDER BY s.created_at,s.id`).bind(viewer,Date.now(),author).all()).results,
+// كل الأصدقاء مع ستورياتهم، صف لكل ستوري
+friends:async(env,me)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},s.id AS story_id,s.type,s.created_at AS story_at,
+EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?1) AS seen,
+EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=s.id AND l.user_id=?1) AS liked
+FROM friendships f JOIN profiles p ON p.user_id=CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END
+LEFT JOIN stories s ON s.user_id=p.user_id AND s.expires_at>?2
+WHERE f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1) ORDER BY s.created_at,s.id`).bind(me,Date.now()).all()).results,
+one:(env,viewer,id)=>env.DB.prepare('SELECT s.id,s.type,s.content FROM stories s WHERE s.id=?3 AND '+STORY_VISIBLE).bind(viewer,Date.now(),id).first(),
+// مشاهدة صاحب الستوري لا تُحسب، وكل شخص يُحسب مرة واحدة بوقت أول مشاهدة
+view:(env,viewer,id)=>env.DB.prepare('INSERT INTO story_views (story_id,user_id,viewed_at) SELECT s.id,?1,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,user_id) DO NOTHING').bind(viewer,Date.now(),id),
+// الإعجاب يعني أيضاً أنه شاهد
+like:(env,viewer,id)=>env.DB.batch([storiesDb.view(env,viewer,id),
+env.DB.prepare('INSERT INTO story_likes (story_id,user_id,created_at) SELECT s.id,?1,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,user_id) DO NOTHING').bind(viewer,Date.now(),id)]),
+unlike:(env,viewer,id)=>env.DB.prepare('DELETE FROM story_likes WHERE story_id=?1 AND user_id=?2').bind(id,viewer).run(),
+mine:(env,userId,id)=>env.DB.prepare('SELECT s.id FROM stories s WHERE s.id=?1 AND s.user_id=?2 AND s.expires_at>?3').bind(id,userId,Date.now()).first(),
+viewers:async(env,id)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},v.viewed_at,EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=v.story_id AND l.user_id=v.user_id) AS liked
+FROM story_views v JOIN profiles p ON p.user_id=v.user_id WHERE v.story_id=?1 ORDER BY v.viewed_at DESC LIMIT 500`).bind(id).all()).results
+};
+
+let lastPurge=0;
+
+async function purgeStories(env){
+lastPurge=Date.now();
+try{await storiesDb.purge(env);}catch(e){console.error(e);}
+}
+
+// طلبات الستوري تحذف المنتهي قبل أي شيء
+function story(work){
+return async(request,env)=>{
+await purgeStories(env);
+return work(request,env);
+};
+}
+
+const listStories=story(async(request,env)=>{
+const q=new URL(request.url).searchParams.get('author');
+const viewer=await viewerId(request,env);
+if(q!==null){
+const author=/^[0-9a-f]{16}$/.test(q)?await friendsDb.userId(env,q):null;
+if(!author)return fail(404,'هذا الملف غير موجود');
+return json({stories:(await storiesDb.of(env,viewer,author)).map(storyView)},200);
+}
+if(!viewer)return fail(401,'سجّل دخولك أولاً');
+const people=new Map();
+for(const r of await storiesDb.friends(env,viewer)){
+if(!people.has(r.public_id))people.set(r.public_id,{...personView(r),stories:[]});
+if(r.story_id)people.get(r.public_id).stories.push({id:r.story_id,type:r.type,created_at:r.story_at,seen:!!r.seen,liked:!!r.liked});
+}
+// غير المشاهَد أولاً، ثم المشاهَد، ثم من ليس عنده ستوري
+const order=p=>p.stories.some(s=>!s.seen)?0:p.stories.length?1:2;
+const friends=[...people.values()].sort((a,b)=>order(a)-order(b)||(b.stories.length&&b.stories[b.stories.length-1].created_at)-(a.stories.length&&a.stories[a.stories.length-1].created_at));
+return json({mine:(await storiesDb.of(env,viewer,viewer)).map(storyView),friends:friends.slice(0,100)},200);
+});
+
+function storyView(s){
+return {id:s.id,type:s.type,visibility:s.visibility,created_at:s.created_at,mine:!!s.mine,seen:!!s.seen,liked:!!s.liked,...(s.mine?{views:s.views,likes:s.likes}:{})};
+}
+
+const createStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const d=await readJson(request,1000);
+if(!d||!Number.isSafeInteger(d.work_id))return fail(400,'البيانات غير صحيحة');
+if(!['public','friends'].includes(d.visibility))return fail(400,'اختر من يقدر يشوف الستوري');
+const day='stories:'+today();
+if(!await db.takeMessage(env,user.id,day,STORIES_PER_DAY))return fail(429,'وصلت حد الستوري اليومي ('+STORIES_PER_DAY+'). ارجع باچر.','STORY_LIMIT');
+let made=null;
+try{
+made=await storiesDb.create(env,user.id,d.work_id,d.visibility);
+}finally{
+if(!made)await db.returnMessage(env,user.id,day);
+}
+return made?json(made,201):fail(404,'هذا العمل غير موجود بمكتبتك');
+});
+
+const getStory=story(async(request,env)=>{
+const id=publicIdFrom(request);
+const s=id&&await storiesDb.one(env,await viewerId(request,env),id);
+return s?json(s,200):fail(404,'انتهى هذا الستوري أو غير متاح لك');
+});
+
+const viewStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+if(id)await storiesDb.view(env,user.id,id).run();
+return json({ok:true},200);
+});
+
+const likeStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+const s=id&&await storiesDb.one(env,user.id,id);
+if(!s)return fail(404,'انتهى هذا الستوري أو غير متاح لك');
+const on=request.method==='POST';
+await (on?storiesDb.like:storiesDb.unlike)(env,user.id,id);
+return json({liked:on},200);
+});
+
+// لصاحب الستوري فقط، وغيره يشوف "غير موجود"
+const storyViewers=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+if(!id||!await storiesDb.mine(env,user.id,id))return fail(404,'هذا الستوري غير موجود أو مو إلك');
+return json({viewers:(await storiesDb.viewers(env,id)).map(v=>({...personView(v),viewed_at:v.viewed_at,liked:!!v.liked}))},200);
+});
+
+const deleteStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+return id&&await storiesDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'هذا الستوري غير موجود أو مو إلك');
+});
+
 /* ---------- الأصدقاء ----------
 جدول friendships: التفاصيل في migrations/0004_friendships.sql
 عداد الطلبات اليومي محفوظ في usage بمفتاح day='friends:التاريخ'، منفصل عن عداد الرسائل،
@@ -821,6 +1013,13 @@ const ROUTES={
 '/api/messages':{GET:getMessages,POST:sendMessageTo},
 '/api/friends/status':{GET:friendStatus},
 '/api/users/search':{GET:searchUsers},
+'/api/stories':{GET:listStories,POST:createStory},
+'/api/story':{GET:getStory,DELETE:deleteStory},
+'/api/story/view':{POST:viewStory},
+'/api/story/like':{POST:likeStory,DELETE:likeStory},
+'/api/story/viewers':{GET:storyViewers},
+'/api/works':{GET:listWorks,POST:saveWork},
+'/api/work':{GET:getWorkOfMine,DELETE:deleteWork},
 '/api/posts':{GET:listPosts,POST:createPost},
 '/api/post':{GET:getPost,DELETE:deletePost},
 '/api/post/family':{GET:getFamily},
@@ -831,7 +1030,7 @@ const ROUTES={
 };
 
 export default {
-async fetch(request,env){
+async fetch(request,env,ctx){
 const url=new URL(request.url);
 if(!Object.hasOwn(ROUTES,url.pathname))return env.ASSETS.fetch(request);
 const route=ROUTES[url.pathname];
@@ -839,6 +1038,8 @@ if(!Object.hasOwn(route,request.method))return fail(405,'Method not allowed');
 if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fail(403,'Forbidden');
 const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
 if(missing.length)return fail(500,'إعداد الخادم غير مكتمل. الناقص: '+missing.join(' و '));
+// أي طلب للسيرفر يحذف الستوريات المنتهية، مرة بالدقيقة على الأكثر وبدون تأخير الرد
+if(Date.now()-lastPurge>60000)ctx.waitUntil(purgeStories(env));
 try{
 return await route[request.method](request,env);
 }catch(e){

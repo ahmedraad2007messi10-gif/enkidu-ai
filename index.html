@@ -42,6 +42,7 @@
 <symbol id="i-markdown" viewBox="0 0 24 24"><path d="M7 4h7l4 4v12H7zM10 12h5M10 15.500h5"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12C5 7.5 8.3 5.5 12 5.5s7 2 9.5 6.5c-2.5 4.5-5.8 6.5-9.5 6.5S5 16.5 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
 <symbol id="i-share" viewBox="0 0 24 24"><path d="M4 13v4a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4M12 15V4M7.5 8L12 3.5 16.5 8"/></symbol>
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></symbol>
 </svg>
@@ -121,7 +122,7 @@
 </div>
 <div id="profileMsg" class="pagemsg" role="status"></div>
 <div id="profileView" hidden>
-<div class="pcover"><div id="pCover" class="cover-img"></div><div id="pRing"><span id="pAvatar" class="avatar big"></span></div></div>
+<div class="pcover"><div id="pCover" class="cover-img"></div><div id="pRing"><span id="pAvatar" class="avatar big"></span><button id="pStory" type="button" aria-label="عرض الستوري" hidden></button></div></div>
 <div class="pname"><strong id="pName" dir="auto"></strong><span id="pRank" class="rank" dir="auto"></span></div>
 <p id="pBio" dir="auto"></p>
 <div id="pStats"><span><b id="pCount">–</b> أعمال</span><span><b id="pLikes">–</b> إعجابات</span><span>المستوى <b id="pLevel"></b></span></div>
@@ -135,6 +136,7 @@
 <div id="pOwn">
 <small id="pXp"></small>
 <button id="editProfile" class="secondary" onclick="editProfile(true)"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>تعديل الملف</button>
+<a class="secondary" href="#library"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg>مكتبة أعمالي</a>
 <a class="secondary" href="#settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>الإعدادات</a>
 </div>
 <h2 class="sr">الأعمال</h2>
@@ -211,6 +213,7 @@
 <button class="guest" onclick="closeProfile()">تسجيل الدخول</button>
 </div>
 <div id="postsMsg" class="pagemsg" role="status"></div>
+<div id="stories" role="list" aria-label="الستوري" hidden></div>
 <div id="feed" hidden></div>
 <article id="post" hidden>
 <div class="cardhead">
@@ -275,6 +278,54 @@
 <div id="publishMsg" role="alert"></div>
 <button id="publishSubmit" class="primary" type="submit">نشر</button>
 </form>
+</section>
+
+<section id="library" class="page" aria-labelledby="libraryTitle" hidden>
+<div class="phead">
+<a class="iconbtn" href="#profile" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
+<h1 id="libraryTitle">مكتبة أعمالي</h1>
+</div>
+<div id="libraryMsg" class="pagemsg" role="status"></div>
+<div id="libraryList"></div>
+</section>
+
+<section id="storyNew" class="page top" aria-labelledby="storyNewTitle" hidden>
+<div class="phead">
+<button class="iconbtn" onclick="closeStoryNew()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="storyNewTitle">ستوري جديد</h1>
+</div>
+<form id="storyForm">
+<div id="storyPick" role="radiogroup" aria-label="اختر عملاً"></div>
+<div id="storyBar" hidden>
+<div class="seg" role="radiogroup" aria-label="من يقدر يشوفه؟">
+<label><input type="radio" name="visibility" value="friends" checked><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg>أصدقاء فقط</label>
+<label><input type="radio" name="visibility" value="public"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>الجميع</label>
+</div>
+<div id="storyMsg" role="alert"></div>
+<button id="storySubmit" class="primary" type="submit">انشر الستوري</button>
+<small>يختفي ويُحذف بعد 24 ساعة</small>
+</div>
+</form>
+</section>
+
+<section id="story" class="top" aria-label="ستوري" hidden>
+<div id="storyBars" aria-hidden="true"></div>
+<div class="phead">
+<a id="storyWho" class="author"></a>
+<button id="storyDelete" class="iconbtn" type="button" aria-label="حذف الستوري" hidden><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
+<button id="storyClose" class="iconbtn" type="button" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+</div>
+<div id="storyStage"></div>
+<button id="storyPrev" class="storyside" type="button" aria-label="السابق"></button>
+<button id="storyNext" class="storyside" type="button" aria-label="التالي"></button>
+<div id="storyFoot">
+<button id="storyViews" type="button" hidden></button>
+<button id="storyLike" type="button" hidden></button>
+</div>
+<div id="storySheet" role="dialog" aria-labelledby="sheetTitle" hidden>
+<div class="sheethead"><h2 id="sheetTitle">المشاهدات</h2><button id="sheetClose" class="iconbtn" type="button" aria-label="إغلاق القائمة"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<div id="viewerList"></div>
+</div>
 </section>
 
 <section id="player" class="top" aria-labelledby="playerTitle" hidden>
