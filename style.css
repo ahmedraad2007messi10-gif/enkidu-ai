@@ -39,8 +39,8 @@ color-scheme:dark;
 --avatar-bg:#1e3a8a;
 --avatar-ink:#dbeafe;
 }
-/* الوضع الفاتح: يشتغل تلقائياً حسب إعداد الجهاز */
-@media(prefers-color-scheme:light){:root{
+/* الوضع الفاتح: theme.js يضع data-theme حسب اختيار المستخدم في الإعدادات */
+:root[data-theme=light]{
 color-scheme:light;
 --bg:#ffffff;
 --card:#f4f4f4;
@@ -57,7 +57,7 @@ color-scheme:light;
 --code-bg:#fafafa;
 --avatar-bg:#dbeafe;
 --avatar-ink:#1e3a8a;
-}}
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.6 Plex,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
@@ -258,6 +258,8 @@ legend{padding:0 0 8px}
 .pcard{align-items:center;padding:8px 16px 28px}
 .pcard label{align-self:flex-start}
 .pcard small{text-align:center}
+
+#themeForm{padding:4px 16px 28px}
 
 /* الملف الشخصي */
 /* الغلاف بطاقة، والصورة تجلس في فجوة مقصوصة من زاويته */

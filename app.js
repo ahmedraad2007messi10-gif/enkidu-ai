@@ -43,7 +43,7 @@ toggleDrawer(false);
 function askLogin(msg){
 showAuth(msg);
 closePublish();
-$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
+$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -283,7 +283,7 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
+// #profile = ملفي، و #settings = الإعدادات، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
@@ -293,13 +293,16 @@ closePublish();
 openPosts(ticket);
 const friends=location.hash==='#friends';
 const dm=location.hash.match(/^#chat\/([0-9a-f]{16})$/);
-const tab=own?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
+const settings=location.hash==='#settings';
+const tab=own||settings?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
 document.querySelectorAll('#tabs a').forEach(a=>{
 if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
 else a.removeAttribute('aria-current');
 });
 $('profileBack').hidden=own;
 $('friends').hidden=!friends;
+$('settings').hidden=!settings;
+if(settings)toggleDrawer(false);
 $('dm').hidden=!dm;
 if(friends||dm){
 if(!user){$('friends').hidden=$('dm').hidden=true;showAuth();return;}
@@ -326,6 +329,10 @@ if(other)await loadFriendButton(p,ticket);
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
 }
+
+$('themeForm').elements.theme.value=theme.get();
+$('themeForm').onchange=e=>theme.set(e.target.value);
+$('themeForm').onsubmit=e=>e.preventDefault();
 
 async function profileApi(url,options){
 let r;
@@ -1882,6 +1889,7 @@ document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
 if(!$('player').hidden)closePlayer();
 else if(!$('publish').hidden)closePublish();
+else if(!$('settings').hidden)location.hash='#profile';
 else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden)closeProfile();
 else toggleDrawer(false);
 });
