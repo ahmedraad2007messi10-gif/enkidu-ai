@@ -8,6 +8,9 @@ const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Clo
 const XP_PER_MESSAGE=10;
 const AVATAR_SIZE=256;
 const AVATAR_MAX=100*1024;
+const COVER_WIDTH=960;
+const COVER_HEIGHT=400;
+const COVER_MAX=200*1024;
 const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
@@ -26,7 +29,8 @@ return json({error:{message,code}},status,headers);
 users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
 usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
 profiles: التفاصيل في migrations/0001_profiles.sql
-posts, likes, comments, reports: التفاصيل في migrations/0002_posts.sql */
+posts, likes, comments, reports: التفاصيل في migrations/0002_posts.sql
+covers: التفاصيل في migrations/0003_covers.sql */
 
 const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank';
 
@@ -72,6 +76,10 @@ addXp:(env,id)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET xp=xp+?2 W
 raiseLevel:(env,id,level)=>env.DB.prepare('UPDATE profiles SET level=?2 WHERE user_id=?1 AND level<?2').bind(id,level).run(),
 publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE public_id=?1').bind(publicId).first(),
 avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first(),
+cover:(env,publicId)=>env.DB.prepare('SELECT c.image FROM covers c JOIN profiles p ON p.user_id=c.user_id WHERE p.public_id=?1').bind(publicId).first(),
+coverTime:(env,publicId)=>env.DB.prepare('SELECT c.updated_at FROM covers c JOIN profiles p ON p.user_id=c.user_id WHERE p.public_id=?1').bind(publicId).first(),
+saveCover:(env,id,bytes)=>env.DB.prepare('INSERT INTO covers (user_id,image,updated_at) VALUES (?1,?2,?3) ON CONFLICT (user_id) DO UPDATE SET image=excluded.image,updated_at=excluded.updated_at').bind(id,bytes,Date.now()).run(),
+deleteCover:(env,id)=>env.DB.prepare('DELETE FROM covers WHERE user_id=?1').bind(id).run(),
 // التغذية العامة، أو أعمال مستخدم واحد إذا انطلب author
 posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLUMNS+(author?'':ROOT)+POST_TABLES+'WHERE '+
 (author?VISIBLE+' AND p.user_id=(SELECT user_id FROM profiles WHERE public_id=?5)':"p.visibility='public' AND ?5 IS NULL")+
@@ -172,7 +180,7 @@ async function account(env,user,headers){
 const used=await db.usedOn(env,user.id,today());
 let profile=null;
 try{
-profile=ownProfile(await db.profile(env,user.id));
+profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
 return json({username:user.username,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
 }
@@ -216,10 +224,21 @@ rank:p.rank
 };
 }
 
-function ownProfile(p){
+// خلل الغلاف (أو عدم إنشاء جدوله بعد) ما يمنع عرض البروفايل
+async function coverUrl(env,publicId){
+try{
+const c=await db.coverTime(env,publicId);
+return c?'/api/cover?id='+publicId+'&v='+c.updated_at:null;
+}catch(e){
+console.error(e);
+return null;
+}
+}
+
+async function ownProfile(env,p){
 const view=publicView(p);
 const start=xpForLevel(view.level);
-return {...view,public_id:p.public_id,xp:p.xp,level_xp:p.xp-start,level_need:xpForLevel(view.level+1)-start};
+return {...view,cover:await coverUrl(env,p.public_id),public_id:p.public_id,xp:p.xp,level_xp:p.xp-start,level_need:xpForLevel(view.level+1)-start};
 }
 
 // يرجع المستوى الجديد، أو null إذا فشل (ما نوقف رد المساعد بسببه)
@@ -243,7 +262,7 @@ return s.normalize('NFC').replace(/\r\n?/g,'\n').replace(/[^\P{Cc}\n]|[\u061C\u2
 async function getProfile(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'سجّل دخولك أولاً');
-return json(ownProfile(await db.profile(env,user.id)),200);
+return json(await ownProfile(env,await db.profile(env,user.id)),200);
 }
 
 async function updateProfile(request,env){
@@ -258,7 +277,7 @@ const bio=cleanText(d.bio).replace(/\n{3,}/g,'\n\n').trim();
 const nameLength=[...name].length;
 if(nameLength<2||nameLength>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'اسم العرض لازم يكون من 2 إلى 30 حرفاً');
 if([...bio].length>160)return fail(400,'النبذة لازم ما تتجاوز 160 حرفاً');
-return json(ownProfile(await db.saveProfile(env,user.id,name,bio)),200);
+return json(await ownProfile(env,await db.saveProfile(env,user.id,name,bio)),200);
 }
 
 // يقرأ أبعاد JPEG من محتوى الملف نفسه، ويرجع null إذا الملف مو JPEG
@@ -274,23 +293,47 @@ i+=2+b[i+2]*256+b[i+3];
 return null;
 }
 
+// يرجع محتوى الصورة، أو رد الخطأ إذا كانت مخالفة
+async function readJpeg(request,width,height,max){
+const big=()=>fail(413,'حجم الصورة أكبر من '+max/1024+'KB');
+if(request.headers.get('content-type')!=='image/jpeg')return fail(415,'الصورة لازم تكون JPEG');
+if(Number(request.headers.get('content-length'))>max)return big();
+const bytes=new Uint8Array(await request.arrayBuffer());
+if(bytes.length>max)return big();
+const size=jpegSize(bytes);
+if(!size)return fail(415,'الملف مو صورة JPEG صحيحة');
+if(size.width!==width||size.height!==height)return fail(400,'أبعاد الصورة لازم تكون '+width+'×'+height);
+return bytes;
+}
+
 async function uploadAvatar(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'سجّل دخولك أولاً');
-if(request.headers.get('content-type')!=='image/jpeg')return fail(415,'الصورة لازم تكون JPEG');
-if(Number(request.headers.get('content-length'))>AVATAR_MAX)return fail(413,'حجم الصورة أكبر من 100KB');
-const bytes=new Uint8Array(await request.arrayBuffer());
-if(bytes.length>AVATAR_MAX)return fail(413,'حجم الصورة أكبر من 100KB');
-const size=jpegSize(bytes);
-if(!size)return fail(415,'الملف مو صورة JPEG صحيحة');
-if(size.width!==AVATAR_SIZE||size.height!==AVATAR_SIZE)return fail(400,'أبعاد الصورة لازم تكون 256×256');
-return json(ownProfile(await db.saveAvatar(env,user.id,bytes)),200);
+const bytes=await readJpeg(request,AVATAR_SIZE,AVATAR_SIZE,AVATAR_MAX);
+if(bytes instanceof Response)return bytes;
+return json(await ownProfile(env,await db.saveAvatar(env,user.id,bytes)),200);
+}
+
+async function uploadCover(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const bytes=await readJpeg(request,COVER_WIDTH,COVER_HEIGHT,COVER_MAX);
+if(bytes instanceof Response)return bytes;
+await db.saveCover(env,user.id,bytes);
+return json(await ownProfile(env,await db.profile(env,user.id)),200);
+}
+
+async function deleteCover(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+await db.deleteCover(env,user.id);
+return json(await ownProfile(env,await db.profile(env,user.id)),200);
 }
 
 async function deleteAvatar(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'سجّل دخولك أولاً');
-return json(ownProfile(await db.saveAvatar(env,user.id,null)),200);
+return json(await ownProfile(env,await db.saveAvatar(env,user.id,null)),200);
 }
 
 function publicIdFrom(request){
@@ -301,19 +344,28 @@ return /^[0-9a-f]{16}$/.test(id)?id:null;
 async function getPublicProfile(request,env){
 const id=publicIdFrom(request);
 const p=id&&await db.publicProfile(env,id);
-return p?json(publicView(p),200):fail(404,'هذا الملف غير موجود');
+return p?json({...publicView(p),cover:await coverUrl(env,id)},200):fail(404,'هذا الملف غير موجود');
 }
 
-async function getAvatar(request,env){
-const id=publicIdFrom(request);
-const row=id&&await db.avatar(env,id);
-if(!row)return fail(404,'لا توجد صورة');
-return new Response(new Uint8Array(row.avatar),{headers:{
+function jpegResponse(bytes){
+return new Response(new Uint8Array(bytes),{headers:{
 'content-type':'image/jpeg',
 'x-content-type-options':'nosniff',
 'content-security-policy':"default-src 'none'",
 'cache-control':'private, max-age=86400'
 }});
+}
+
+async function getAvatar(request,env){
+const id=publicIdFrom(request);
+const row=id&&await db.avatar(env,id);
+return row?jpegResponse(row.avatar):fail(404,'لا توجد صورة');
+}
+
+async function getCover(request,env){
+const id=publicIdFrom(request);
+const row=id&&await db.cover(env,id);
+return row?jpegResponse(row.image):fail(404,'لا توجد صورة');
 }
 
 /* ---------- المنشورات ---------- */
@@ -538,8 +590,10 @@ const ROUTES={
 '/api/chat':{POST:chat},
 '/api/profile':{GET:getProfile,POST:updateProfile},
 '/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
+'/api/profile/cover':{POST:uploadCover,DELETE:deleteCover},
 '/api/public-profile':{GET:getPublicProfile},
 '/api/avatar':{GET:getAvatar},
+'/api/cover':{GET:getCover},
 '/api/posts':{GET:listPosts,POST:createPost},
 '/api/post':{GET:getPost,DELETE:deletePost},
 '/api/post/family':{GET:getFamily},

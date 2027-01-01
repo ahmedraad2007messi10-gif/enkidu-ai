@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS covers (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  image BLOB NOT NULL CHECK (length(image) <= 204800),
+  updated_at INTEGER NOT NULL
+);

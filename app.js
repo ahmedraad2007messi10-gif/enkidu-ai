@@ -193,17 +193,25 @@ if(level>=6)s.add('M12 37.5h16',null,1.4);
 return s;
 }
 
-// طبعة الختم وهو يتدحرج على الطين: رمزان بالبداية، ورمز إضافي مع كل مستوى
+// الغلاف الافتراضي: طبعة الختم وهو يتدحرج على الطين. رمزان بالبداية، ورمز إضافي مع كل مستوى
 function frieze(id,level){
 const {stone,glyphs}=sealOf(id);
 const used=glyphs.slice(0,Math.min(1+level,glyphs.length));
-const s=drawing('0 0 360 64',stone);
+const s=drawing('0 0 360 150',stone);
 s.setAttribute('preserveAspectRatio','xMidYMid slice');
-for(let i=0;i<9;i++)s.add(used[i%used.length],'translate('+(8+i*40)+' 20)');
+for(let row=0;row<3;row++)for(let i=-1;i<9;i++)s.add(used[(i+1+row)%used.length],'translate('+(8+i*40+row%2*20)+' '+(23+row*40)+')');
 let edge='';
-for(let x=0;x<360;x+=12)edge+='M'+x+' 4l6 6 6-6M'+x+' 60l6-6 6 6';
+for(let x=0;x<360;x+=12)edge+='M'+x+' 5l6 6 6-6M'+x+' 145l6-6 6 6';
 s.add(edge,null,1.4);
 return s;
+}
+
+function drawCover(el,p){
+if(!p.cover){el.replaceChildren(frieze(p.public_id,p.level));return;}
+const img=document.createElement('img');
+img.src=p.cover;
+img.alt='';
+el.replaceChildren(img);
 }
 
 function drawAvatar(el,p){
@@ -236,7 +244,9 @@ function showProfile(p,own){
 $('profileMsg').textContent='';
 $('profileForm').hidden=true;
 drawAvatar($('pAvatar'),p);
-$('pFrieze').replaceChildren(frieze(p.public_id,p.level));
+drawCover($('pCover'),p);
+$('shareProfile').hidden=false;
+$('shareProfile').onclick=()=>shareLink('#u/'+p.public_id,p.display_name||NO_NAME);
 $('pName').textContent=p.display_name||NO_NAME;
 $('pLevel').textContent=p.level;
 $('pCount').textContent=$('pLikes').textContent='–';
@@ -254,6 +264,9 @@ $('profileView').hidden=false;
 function editProfile(on){
 if(!on){openFromLink();return;}
 $('profileMsg').textContent='';
+$('shareProfile').hidden=true;
+drawCover($('eCover'),profile);
+$('removeCover').hidden=!profile.cover;
 drawAvatar($('eAvatar'),profile);
 $('removeAvatar').hidden=!profile.avatar;
 $('eName').value=profile.display_name||'';
@@ -286,7 +299,7 @@ if(!own&&!other)return;
 if(own&&!user){showAuth();return;}
 toggleDrawer(false);
 $('profileTitle').textContent=own?'ملفي':'الملف الشخصي';
-$('profileView').hidden=$('profileForm').hidden=true;
+$('profileView').hidden=$('profileForm').hidden=$('shareProfile').hidden=true;
 $('profileMsg').textContent='جاري التحميل...';
 try{
 const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
@@ -330,24 +343,26 @@ if(ticket===profileRequest)msg.textContent=e.message;
 buttons.forEach(b=>{b.disabled=false;});
 }
 
-// يقص الصورة مربعة من الوسط، يصغّرها إلى 256×256، ويضغطها JPEG تحت 100KB
-async function shrinkImage(file){
+// يقص الصورة من الوسط بالأبعاد المطلوبة، ويضغطها JPEG تحت الحد
+async function shrinkImage(file,width,height,max){
 const url=URL.createObjectURL(file);
 try{
 const img=new Image();
 img.src=url;
 await img.decode();
-const side=Math.min(img.naturalWidth,img.naturalHeight);
+const scale=Math.min(img.naturalWidth/width,img.naturalHeight/height);
+const w=width*scale,h=height*scale;
 const canvas=document.createElement('canvas');
-canvas.width=canvas.height=256;
+canvas.width=width;
+canvas.height=height;
 const g=canvas.getContext('2d');
 g.fillStyle='#202635';
-g.fillRect(0,0,256,256);
+g.fillRect(0,0,width,height);
 g.imageSmoothingQuality='high';
-g.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,256,256);
+g.drawImage(img,(img.naturalWidth-w)/2,(img.naturalHeight-h)/2,w,h,0,0,width,height);
 for(const quality of [.85,.7,.5,.3]){
 const blob=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',quality));
-if(blob&&blob.size<=100*1024)return blob;
+if(blob&&blob.size<=max)return blob;
 }
 }catch(e){
 }finally{
@@ -370,12 +385,34 @@ e.target.value='';
 if(file)changeProfile(async()=>profileApi('/api/profile/avatar',{
 method:'POST',
 headers:{'content-type':'image/jpeg'},
-body:await shrinkImage(file)
+body:await shrinkImage(file,256,256,100*1024)
 }),avatarChanged);
 };
 
 $('removeAvatar').onclick=()=>{
 if(confirm('تحذف صورتك الشخصية؟'))changeProfile(()=>profileApi('/api/profile/avatar',{method:'DELETE'}),avatarChanged);
+};
+
+function coverChanged(){
+drawCover($('eCover'),profile);
+$('removeCover').hidden=!profile.cover;
+$('profileMsg').textContent='تم حفظ الغلاف ✓';
+}
+
+$('pickCover').onclick=()=>$('coverFile').click();
+
+$('coverFile').onchange=e=>{
+const file=e.target.files[0];
+e.target.value='';
+if(file)changeProfile(async()=>profileApi('/api/profile/cover',{
+method:'POST',
+headers:{'content-type':'image/jpeg'},
+body:await shrinkImage(file,960,400,200*1024)
+}),coverChanged);
+};
+
+$('removeCover').onclick=()=>{
+if(confirm('تحذف صورة الغلاف؟'))changeProfile(()=>profileApi('/api/profile/cover',{method:'DELETE'}),coverChanged);
 };
 
 $('profileForm').addEventListener('submit',e=>{
@@ -389,7 +426,24 @@ body:JSON.stringify({display_name:$('eName').value,bio:$('eBio').value})
 });
 
 $('profileBack').onclick=()=>{if(history.length>1)history.back();else location.hash='#posts';};
-$('shareProfile').onclick=e=>copyText(location.origin+'/#u/'+profile.public_id,e.target);
+// مشاركة الجهاز نفسها إن وجدت، وإلا ينسخ الرابط
+async function shareLink(hash,title){
+const url=location.origin+'/'+hash;
+if(navigator.share){
+try{
+await navigator.share({title,url});
+return;
+}catch(e){
+if(e.name==='AbortError')return;
+}
+}
+await copyText(url,{});
+const t=$('toast');
+t.textContent='تم نسخ الرابط ✓';
+t.hidden=false;
+clearTimeout(t.timer);
+t.timer=setTimeout(()=>{t.hidden=true;},2000);
+}
 
 window.addEventListener('hashchange',openFromLink);
 
@@ -657,14 +711,20 @@ const talk=el('a','act');
 talk.href='#post/'+p.id;
 talk.setAttribute('aria-label','التعليقات ('+p.comments+')');
 talk.append(icon('chat'),String(p.comments));
+const share=el('button','act');
+share.setAttribute('aria-label','مشاركة');
+share.appendChild(icon('share'));
+share.onclick=()=>shareLink('#post/'+p.id,p.title);
 const edit=el('button','act grow');
 edit.append(icon('edit'),'عدّل عليه');
 edit.onclick=async()=>{
 try{remix({...p,...await postWork(p.id)});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
 };
-const acts=el('div','actions');
-acts.append(like,talk,edit);
-foot.replaceChildren(fillAuthor(el('a','author'),p.author,p.created_at),acts);
+const capsule=el('div','capsule');
+capsule.append(like,talk,share);
+const dock=el('div','dock');
+dock.append(capsule,edit);
+foot.replaceChildren(fillAuthor(el('a','author'),p.author,p.created_at),dock);
 };
 const go=(i,behavior)=>{
 const m=reel.children[i].getBoundingClientRect(),b=reel.getBoundingClientRect();
@@ -788,6 +848,8 @@ drawLike($('postLike'),post);
 }
 
 function showComments(){
+$('postTalk').replaceChildren(icon('chat'),String(post.comments));
+$('postTalk').setAttribute('aria-label','اكتب تعليقاً ('+post.comments+')');
 $('commentsTitle').textContent=post.comments?'التعليقات ('+post.comments+')':'لا توجد تعليقات بعد';
 $('commentList').replaceChildren(...post.comment_list.map(c=>{
 const box=el('div','comment');
@@ -826,6 +888,7 @@ const at=d.posts.findIndex(x=>x.id===p.id);
 $('postChain').replaceChildren(chain(d.posts,at,i=>{location.hash='#post/'+d.posts[i].id;}),el('small','',at<0?'':stepOf(d.posts,at)));
 }).catch(()=>{});
 $('postDelete').hidden=!p.mine;
+$('postShare').hidden=p.visibility!=='public'; // رابط العمل المخفي لا يفتح عند غير صاحبه
 $('postReport').hidden=p.mine;
 $('reportForm').hidden=true;
 $('reportForm').reset();
@@ -855,6 +918,8 @@ return {method:'POST',headers:{'content-type':'application/json'},body:JSON.stri
 }
 
 $('postBack').onclick=()=>{location.hash=backTo;};
+$('postTalk').onclick=()=>$('commentText').focus();
+$('postShare').onclick=()=>shareLink('#post/'+post.id,post.title);
 $('postEdit').onclick=()=>remix(post);
 $('reportForm').querySelectorAll('.chips button').forEach(b=>{b.onclick=()=>{$('reportReason').value=b.textContent;};});
 $('postReport').onclick=()=>{$('reportForm').hidden=!$('reportForm').hidden;};
