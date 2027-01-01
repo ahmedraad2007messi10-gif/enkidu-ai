@@ -71,6 +71,9 @@ posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLU
 ' AND (p.created_at,p.id)<(?2,?3) ORDER BY p.created_at DESC,p.id DESC LIMIT ?4').bind(viewer,before.time,before.id,PAGE_SIZE+1,author).all()).results,
 post:(env,viewer,id)=>env.DB.prepare('SELECT '+POST_COLUMNS+',p.content,r.id AS remix_id,r.title AS remix_title'+POST_TABLES+
 "LEFT JOIN posts r ON r.id=p.remix_of AND (r.visibility='public' OR r.user_id=?1) WHERE p.id=?2 AND "+VISIBLE).bind(viewer,id).first(),
+// محتوى العمل وحده، لمعاينته في القوائم بدون تحميل التعليقات
+work:(env,viewer,id)=>env.DB.prepare('SELECT p.type,p.content FROM posts p WHERE p.id=?2 AND '+VISIBLE).bind(viewer,id).first(),
+stats:(env,viewer,author)=>env.DB.prepare('SELECT COUNT(*) AS posts,COALESCE(SUM((SELECT COUNT(*) FROM likes WHERE post_id=p.id)),0) AS likes FROM posts p WHERE p.user_id=(SELECT user_id FROM profiles WHERE public_id=?2) AND '+VISIBLE).bind(viewer,author).first(),
 canSee:(env,viewer,id)=>env.DB.prepare('SELECT p.id FROM posts p WHERE p.id=?2 AND '+VISIBLE).bind(viewer,id).first(),
 createPost:(env,id,p)=>env.DB.prepare('INSERT INTO posts (user_id,type,title,description,content,visibility,created_at,remix_of) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) RETURNING id').bind(id,p.type,p.title,p.description,p.content,p.visibility,Date.now(),p.remix_of).first(),
 deletePost:(env,userId,id)=>env.DB.prepare('DELETE FROM posts WHERE id=?1 AND user_id=?2 RETURNING id').bind(id,userId).first(),
@@ -354,10 +357,17 @@ const author=q.get('author');
 if(author!==null&&!/^[0-9a-f]{16}$/.test(author))return fail(404,'هذا الملف غير موجود');
 const m=(q.get('before')||'').match(/^(\d{1,15})\.([0-9a-f]{16})$/);
 const before=m?{time:Number(m[1]),id:m[2]}:{time:Number.MAX_SAFE_INTEGER,id:''};
-const rows=await db.posts(env,await viewerId(request,env),author,before);
+const viewer=await viewerId(request,env);
+const rows=await db.posts(env,viewer,author,before);
 const posts=rows.slice(0,PAGE_SIZE).map(postView);
 const last=posts[posts.length-1];
-return json({posts,next:rows.length>PAGE_SIZE?last.created_at+'.'+last.id:null},200);
+return json({posts,next:rows.length>PAGE_SIZE?last.created_at+'.'+last.id:null,stats:author&&!m?await db.stats(env,viewer,author):undefined},200);
+}
+
+async function getWork(request,env){
+const id=publicIdFrom(request);
+const w=id&&await db.work(env,await viewerId(request,env),id);
+return w?json(w,200):fail(404,'هذا المنشور غير موجود أو غير متاح لك');
 }
 
 async function getPost(request,env){
@@ -509,6 +519,7 @@ const ROUTES={
 '/api/avatar':{GET:getAvatar},
 '/api/posts':{GET:listPosts,POST:createPost},
 '/api/post':{GET:getPost,DELETE:deletePost},
+'/api/post/work':{GET:getWork},
 '/api/post/like':{POST:likePost,DELETE:unlikePost},
 '/api/post/comments':{POST:commentPost},
 '/api/post/report':{POST:reportPost}

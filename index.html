@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="frame-src about:">
-<meta name="theme-color" content="#10131d">
+<meta name="theme-color" content="#0d0e13">
 <title>Enkidu AI</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon-192.png" type="image/png">
@@ -15,9 +15,31 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<svg hidden>
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M4 10h16M12 10v10"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20c1-3.7 4-5.5 7.5-5.5s6.5 1.8 7.5 5.5"/></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.2a4.3 4.3 0 0 1 7.5 2.6C19.5 15.4 12 20 12 20z"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l1-4.500L16 4.500l3.5 3.500L8.5 19z M13.5 7l3.5 3.5"/></symbol>
+<symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4h11l-2 4 2 4H6"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16"/></symbol>
+<symbol id="i-friends" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.5"/><path d="M3 19c.6-3 3-4.5 6-4.500s5.4 1.5 6 4.500M15.5 5.800a3.5 3.5 0 0 1 0 6.400M17.5 15c2 .6 3.2 2 3.5 4"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.5"/></symbol>
+<symbol id="i-html" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="5.5"/><path d="M8 10.500v4M6 12.500h4M15.5 11.500h.01M17.5 13.500h.01"/></symbol>
+<symbol id="i-svg" viewBox="0 0 24 24"><path d="M4 18l5-7 4 5 2.5-3L20 18z"/><circle cx="16" cy="7.5" r="1.8"/></symbol>
+<symbol id="i-markdown" viewBox="0 0 24 24"><path d="M7 4h7l4 4v12H7zM10 12h5M10 15.500h5"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></symbol>
+</svg>
 <header>
-<button class="menu" onclick="toggleDrawer(true)" aria-label="القائمة">☰</button>
-<div><strong>Enkidu AI</strong><small>مساعدك الذكي</small></div>
+<button class="menu" onclick="toggleDrawer(true)" aria-label="القائمة"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+<strong>Enkidu</strong>
 <div id="quota" hidden></div>
 </header>
 
@@ -25,12 +47,11 @@
 <aside id="drawer">
 <div class="dhead">
 <span>المحادثات</span>
-<button class="close" onclick="toggleDrawer(false)">✕</button>
+<button class="iconbtn" onclick="toggleDrawer(false)" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
 </div>
 <div id="chatList"></div>
 <div class="dfoot">
-<button class="newchat" onclick="newChat()">＋ محادثة جديدة</button>
-<a id="openPosts" href="#posts">🌍 المنشورات</a>
+<button class="newchat" onclick="newChat()"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>محادثة جديدة</button>
 <div class="account">
 <a id="openProfile" href="#profile">
 <span id="accountAvatar" class="avatar"></span>
@@ -46,8 +67,13 @@
 
 <main>
 <div id="welcome">
-<h1>أهلاً بك في Enkidu ✨</h1>
-<p>مساحتك الذكية للأسئلة والأفكار والإبداع.<br>شنو تحب نسوي اليوم؟</p>
+<h1>شنو نسوي اليوم؟</h1>
+<p>اسأل أي سؤال، أو اصنع لعبة أو رسماً وانشره للناس.</p>
+<div id="ideas">
+<button data-ask="اصنع لي لعبة بسيطة ألعبها باللمس"><svg class="i" aria-hidden="true"><use href="#i-html"/></svg>اصنع لعبة صغيرة</button>
+<button data-ask="ارسم لي منظر غروب فوق نهر دجلة"><svg class="i" aria-hidden="true"><use href="#i-svg"/></svg>ارسم منظر غروب</button>
+<button data-ask="اكتب لي خطة دراسة لأسبوع كمستند مرتب بعناوين"><svg class="i" aria-hidden="true"><use href="#i-markdown"/></svg>خطة دراسة لأسبوع</button>
+</div>
 </div>
 <div id="messages"></div>
 </main>
@@ -55,10 +81,15 @@
 <footer>
 <div class="composer">
 <textarea id="input" rows="1" placeholder="اكتب رسالتك هنا..."></textarea>
-<button id="send" onclick="sendMessage()">↑</button>
+<button id="send" onclick="sendMessage()" aria-label="إرسال"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </div>
-<div class="note">Enkidu AI</div>
 </footer>
+
+<nav id="tabs" aria-label="التنقل">
+<a href="#" data-tab="chat"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>المحادثة</a>
+<a href="#posts" data-tab="posts"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg>المنشورات</a>
+<a href="#profile" data-tab="profile"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>ملفي</a>
+</nav>
 
 <div id="auth" hidden>
 <form id="authForm">
@@ -72,24 +103,32 @@
 </form>
 </div>
 
-<section id="profile" aria-labelledby="profileTitle" hidden>
+<section id="profile" class="page" aria-labelledby="profileTitle" hidden>
 <div class="phead">
-<span id="profileTitle"></span>
-<button class="close" onclick="closeProfile()" aria-label="إغلاق">✕</button>
+<button id="profileBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<h1 id="profileTitle"></h1>
+<button class="guest" onclick="closeProfile()">تسجيل الدخول</button>
 </div>
-<div id="profileMsg" role="status"></div>
-<div id="profileView" class="pcard" hidden>
-<span id="pAvatar" class="avatar big"></span>
-<div class="nameline"><strong id="pName" dir="auto"></strong><span id="pLevel" class="level"></span></div>
-<span id="pRank" class="rank" dir="auto"></span>
+<div id="profileMsg" class="pagemsg" role="status"></div>
+<div id="profileView" hidden>
+<div class="phero">
+<div id="pRing"><span id="pAvatar" class="avatar big"></span></div>
+<dl id="pStats">
+<div><dd id="pCount">–</dd><dt>أعمال</dt></div>
+<div><dd id="pLikes">–</dd><dt>إعجابات</dt></div>
+<div><dd id="pLevel"></dd><dt>المستوى</dt></div>
+</dl>
+</div>
+<div class="pname"><strong id="pName" dir="auto"></strong><span id="pRank" class="rank" dir="auto"></span></div>
 <p id="pBio" dir="auto"></p>
 <div id="pOwn">
-<div id="pBar" role="progressbar" aria-label="التقدم للمستوى التالي" aria-valuemin="0"><div></div></div>
 <small id="pXp"></small>
-<button id="editProfile" class="primary" onclick="editProfile(true)">تعديل</button>
-<button id="shareProfile" class="secondary">نسخ رابط ملفي العام</button>
+<div class="prow">
+<button id="editProfile" class="secondary" onclick="editProfile(true)">تعديل الملف</button>
+<button id="shareProfile" class="secondary">نسخ رابط ملفي</button>
 </div>
-<h3>الأعمال</h3>
+</div>
+<h2 class="sr">الأعمال</h2>
 <div id="pPosts" class="grid"></div>
 </div>
 <form id="profileForm" class="pcard" hidden>
@@ -111,68 +150,76 @@
 
 <section id="posts" class="page" aria-labelledby="postsTitle" hidden>
 <div class="phead">
-<span id="postsTitle"></span>
-<button class="close" onclick="closeProfile()" aria-label="إغلاق">✕</button>
+<button id="postBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<h1 id="postsTitle"></h1>
+<button class="guest" onclick="closeProfile()">تسجيل الدخول</button>
 </div>
 <div id="postsMsg" class="pagemsg" role="status"></div>
-<div id="feed" class="feed" hidden></div>
-<article id="post" class="feed" hidden>
-<button id="postBack" class="linkbtn" type="button">→ رجوع</button>
+<div id="feed" hidden></div>
+<article id="post" hidden>
+<div class="cardhead">
 <a id="postAuthor" class="author"></a>
-<h2 id="postTitle" dir="auto"></h2>
-<p id="postDesc" class="desc" dir="auto"></p>
-<a id="postRemix" class="linkbtn"></a>
-<small id="postInfo"></small>
-<div id="postDoc" class="msg doc" dir="auto"></div>
-<button id="postRun" class="primary" type="button">▶ تشغيل</button>
-<div class="prow">
-<button id="postLike" class="secondary" type="button"></button>
-<button id="postEdit" class="secondary" type="button">✏️ عدّل عليه</button>
-</div>
-<div class="prow">
-<button id="postReport" class="secondary" type="button">🚩 بلاغ</button>
-<button id="postDelete" class="secondary danger" type="button">🗑 حذف</button>
+<button id="postReport" class="iconbtn" type="button" aria-label="إبلاغ عن المنشور"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg></button>
+<button id="postDelete" class="iconbtn" type="button" aria-label="حذف المنشور"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
 </div>
 <form id="reportForm" class="fields" hidden>
-<label for="reportReason">سبب البلاغ</label>
-<textarea id="reportReason" dir="auto" rows="2" minlength="3" maxlength="300" required></textarea>
+<label for="reportReason">ما المشكلة في هذا المنشور؟</label>
+<div class="chips">
+<button type="button">محتوى مسيء</button>
+<button type="button">احتيال أو خداع</button>
+<button type="button">عمل مسروق</button>
+</div>
+<textarea id="reportReason" dir="auto" rows="2" minlength="3" maxlength="300" placeholder="اختر سبباً أو اكتبه" required></textarea>
 <button class="primary" type="submit">إرسال البلاغ</button>
 </form>
+<div id="postMedia"></div>
+<div id="postDoc" class="msg doc" dir="auto"></div>
+<div class="actions">
+<button id="postLike" class="act" type="button"></button>
+<button id="postEdit" class="act end" type="button"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>عدّل عليه</button>
+</div>
+<div class="cardtext">
+<h2 id="postTitle" dir="auto"></h2>
+<p id="postDesc" class="desc" dir="auto"></p>
+<a id="postRemix"></a>
+<small id="postInfo"></small>
+</div>
 <h3 id="commentsTitle"></h3>
-<form id="commentForm" class="fields">
-<textarea id="commentText" dir="auto" rows="2" maxlength="500" placeholder="اكتب تعليقاً..." aria-label="اكتب تعليقاً" required></textarea>
-<button class="primary" type="submit">تعليق</button>
-</form>
 <div id="commentList"></div>
+<form id="commentForm">
+<textarea id="commentText" dir="auto" rows="1" maxlength="500" placeholder="اكتب تعليقاً..." aria-label="اكتب تعليقاً" required></textarea>
+<button class="sendbtn" type="submit" aria-label="إرسال التعليق"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+</form>
 </article>
 </section>
 
 <section id="publish" class="page top" aria-labelledby="publishTitle" hidden>
 <div class="phead">
-<span id="publishTitle">نشر العمل</span>
-<button class="close" onclick="closePublish()" aria-label="إغلاق">✕</button>
+<button class="iconbtn" onclick="closePublish()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="publishTitle">منشور جديد</h1>
 </div>
-<div id="publishMsg" class="pagemsg" role="alert"></div>
-<form id="publishForm" class="pcard fields">
+<form id="publishForm" class="fields">
+<div id="publishMedia"></div>
 <label for="workTitle">العنوان</label>
-<input id="workTitle" type="text" dir="auto" minlength="3" maxlength="60" required>
-<label for="workDesc">الوصف (اختياري)</label>
-<textarea id="workDesc" dir="auto" rows="3" maxlength="200"></textarea>
-<label for="workVisibility">من يقدر يشوفه؟</label>
-<select id="workVisibility">
-<option value="public">عام</option>
-<option value="friends">أصدقاء فقط (إلك وحدك حالياً)</option>
-<option value="private">خاص</option>
-</select>
-<small>نظام الأصدقاء ما موجود بعد، فمنشور "أصدقاء فقط" تشوفه أنت وحدك إلى أن ينضاف. ومن يشوف المنشور يقدر يشوف الكود ويعدّل على نسخة منه.</small>
+<input id="workTitle" type="text" dir="auto" minlength="3" maxlength="60" placeholder="اسم قصير لعملك" required>
+<label for="workDesc">الوصف</label>
+<textarea id="workDesc" dir="auto" rows="3" maxlength="200" placeholder="اختياري، حتى 200 حرف"></textarea>
+<fieldset>
+<legend>من يقدر يشوفه؟</legend>
+<label class="choice"><input type="radio" name="visibility" value="public" checked><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span><b>عام</b><small>يظهر للجميع في المنشورات</small></span></label>
+<label class="choice"><input type="radio" name="visibility" value="friends"><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span><b>أصدقاء فقط</b><small>تشوفه أنت وحدك إلى أن ينضاف نظام الأصدقاء</small></span></label>
+<label class="choice"><input type="radio" name="visibility" value="private"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span><b>خاص</b><small>لا يراه أحد غيرك</small></span></label>
+</fieldset>
+<small>من يشوف المنشور يقدر يشوف الكود ويعدّل على نسخة منه.</small>
+<div id="publishMsg" role="alert"></div>
 <button id="publishSubmit" class="primary" type="submit">نشر</button>
 </form>
 </section>
 
 <section id="player" class="top" aria-labelledby="playerTitle" hidden>
 <div class="phead">
-<span id="playerTitle" dir="auto"></span>
-<button class="close" onclick="closePlayer()" aria-label="إغلاق">✕</button>
+<button class="iconbtn close" onclick="closePlayer()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="playerTitle" dir="auto"></h1>
 </div>
 <div id="stage"></div>
 </section>
