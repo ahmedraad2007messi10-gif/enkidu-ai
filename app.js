@@ -333,7 +333,7 @@ const pic=el('span','avatar');
 drawAvatar(pic,p);
 const name=el('span','',p.display_name||NO_NAME);
 name.dir='auto';
-a.replaceChildren(pic,name);
+a.replaceChildren(pic,name,el('span','level','المستوى '+p.level));
 if(p.public_id)a.href='#u/'+p.public_id;
 else a.removeAttribute('href');
 return a;

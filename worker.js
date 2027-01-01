@@ -34,7 +34,7 @@ const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avat
 // "أصدقاء فقط" يراه صاحبه وحده إلى أن يُضاف نظام أصدقاء، وعندها يُضاف شرطه هنا فقط
 const VISIBLE="(p.visibility='public' OR p.user_id=?1)";
 const POST_COLUMNS=`p.id,p.type,p.title,p.description,p.visibility,p.created_at,p.user_id=?1 AS mine,
-a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,
+a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,
 (SELECT COUNT(*) FROM likes WHERE post_id=p.id) AS likes,
 (SELECT COUNT(*) FROM comments WHERE post_id=p.id) AS comments,
 EXISTS(SELECT 1 FROM likes WHERE post_id=p.id AND user_id=?1) AS liked`;
@@ -77,7 +77,7 @@ deletePost:(env,userId,id)=>env.DB.prepare('DELETE FROM posts WHERE id=?1 AND us
 like:(env,userId,id)=>env.DB.prepare('INSERT INTO likes (post_id,user_id,created_at) VALUES (?1,?2,?3) ON CONFLICT (post_id,user_id) DO NOTHING').bind(id,userId,Date.now()).run(),
 unlike:(env,userId,id)=>env.DB.prepare('DELETE FROM likes WHERE post_id=?1 AND user_id=?2').bind(id,userId).run(),
 likeCount:async(env,id)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id=?1').bind(id).first()).n,
-comments:async(env,id)=>(await env.DB.prepare('SELECT c.text,c.created_at,a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version FROM comments c LEFT JOIN profiles a ON a.user_id=c.user_id WHERE c.post_id=?1 ORDER BY c.id DESC LIMIT ?2').bind(id,COMMENTS_SHOWN).all()).results,
+comments:async(env,id)=>(await env.DB.prepare('SELECT c.text,c.created_at,a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp FROM comments c LEFT JOIN profiles a ON a.user_id=c.user_id WHERE c.post_id=?1 ORDER BY c.id DESC LIMIT ?2').bind(id,COMMENTS_SHOWN).all()).results,
 addComment:(env,userId,id,text)=>env.DB.prepare('INSERT INTO comments (post_id,user_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(id,userId,text,Date.now()).run(),
 // بلاغ واحد لكل مستخدم على المنشور، والبلاغ الجديد يحدّث السبب
 report:(env,userId,id,reason)=>env.DB.prepare('INSERT INTO reports (post_id,user_id,reason,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT (post_id,user_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at').bind(id,userId,reason,Date.now()).run()
@@ -305,7 +305,8 @@ return new Response(new Uint8Array(row.avatar),{headers:{
 function plainText(s){
 let text=cleanText(s),old;
 do{old=text;text=text.replace(/<!--[\s\S]*?-->|<\/?[a-z!][^<>]*>/gi,'');}while(text!==old);
-return text.trim();
+// وسم غير مغلق: فراغ بعد < يبطله بدون حذف كلام المستخدم
+return text.replace(/<(?=[a-z!\/?])/gi,'< ').trim();
 }
 
 function oneLine(s){return plainText(s).replace(/\s+/g,' ');}
@@ -328,7 +329,7 @@ return d&&typeof d==='object'?d:null;
 }
 
 function authorView(r){
-return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r)};
+return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r),level:levelFor(r.xp||0)};
 }
 
 function postView(r){
