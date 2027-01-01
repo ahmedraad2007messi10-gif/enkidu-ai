@@ -33,8 +33,9 @@ function json(obj,status,headers){
 return new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store',...headers}});
 }
 
-function fail(status,message,code,headers){
-return json({error:{message,code}},status,headers);
+// key مفتاح الرسالة في i18n.js (أول كلمة بعد error.)، والواجهة تعرضها بلغة المستخدم. لا تكتب نص الرسالة هنا
+function fail(status,key,params,code,headers){
+return json({error:{key:'error.'+key,params,code}},status,headers);
 }
 
 /* ---------- قاعدة البيانات ----------
@@ -204,20 +205,20 @@ return json({username:user.username,news:await newsCount(env,user.id),remaining:
 
 async function register(request,env){
 const c=await readCredentials(request);
-if(!c)return fail(400,'البيانات غير صحيحة');
-if(!/^[\p{L}\p{N}_.-]{3,20}$/u.test(c.username))return fail(400,'اسم المستخدم لازم يكون من 3 إلى 20 حرفاً أو رقماً، بدون فراغات');
-if(c.password.length<8||c.password.length>128)return fail(400,'كلمة السر لازم تكون 8 أحرف على الأقل (وبحد أقصى 128)');
+if(!c)return fail(400,'badData');
+if(!/^[\p{L}\p{N}_.-]{3,20}$/u.test(c.username))return fail(400,'username');
+if(c.password.length<8||c.password.length>128)return fail(400,'password');
 const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
 const user=await db.createUser(env,c.username,await hashPassword(c.password,salt),salt);
-if(!user)return fail(409,'اسم المستخدم محجوز، اختر اسماً آخر');
+if(!user)return fail(409,'usernameTaken');
 return account(env,user,await sessionCookie(env,user.id));
 }
 
 async function login(request,env){
 const c=await readCredentials(request);
-if(!c)return fail(400,'البيانات غير صحيحة');
+if(!c)return fail(400,'badData');
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
-if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'اسم المستخدم أو كلمة السر غلط');
+if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'login');
 return account(env,user,await sessionCookie(env,user.id));
 }
 
@@ -278,22 +279,22 @@ return s.normalize('NFC').replace(/\r\n?/g,'\n').replace(/[^\P{Cc}\n]|[\u061C\u2
 
 async function getProfile(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 return json(await ownProfile(env,await db.profile(env,user.id)),200);
 }
 
 async function updateProfile(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const text=await request.text();
 let d=null;
 try{if(text.length<=5000)d=JSON.parse(text);}catch(e){}
-if(!d||typeof d.display_name!=='string'||typeof d.bio!=='string')return fail(400,'البيانات غير صحيحة');
+if(!d||typeof d.display_name!=='string'||typeof d.bio!=='string')return fail(400,'badData');
 const name=cleanText(d.display_name).replace(/\s+/g,' ').trim();
 const bio=cleanText(d.bio).replace(/\n{3,}/g,'\n\n').trim();
 const nameLength=[...name].length;
-if(nameLength<2||nameLength>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'اسم العرض لازم يكون من 2 إلى 30 حرفاً');
-if([...bio].length>160)return fail(400,'النبذة لازم ما تتجاوز 160 حرفاً');
+if(nameLength<2||nameLength>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'displayName');
+if([...bio].length>160)return fail(400,'bio');
 return json(await ownProfile(env,await db.saveProfile(env,user.id,name,bio)),200);
 }
 
@@ -312,20 +313,20 @@ return null;
 
 // يرجع محتوى الصورة، أو رد الخطأ إذا كانت مخالفة
 async function readJpeg(request,width,height,max){
-const big=()=>fail(413,'حجم الصورة أكبر من '+max/1024+'KB');
-if(request.headers.get('content-type')!=='image/jpeg')return fail(415,'الصورة لازم تكون JPEG');
+const big=()=>fail(413,'imageTooBig',{max:max/1024});
+if(request.headers.get('content-type')!=='image/jpeg')return fail(415,'imageType');
 if(Number(request.headers.get('content-length'))>max)return big();
 const bytes=new Uint8Array(await request.arrayBuffer());
 if(bytes.length>max)return big();
 const size=jpegSize(bytes);
-if(!size)return fail(415,'الملف مو صورة JPEG صحيحة');
-if(size.width!==width||size.height!==height)return fail(400,'أبعاد الصورة لازم تكون '+width+'×'+height);
+if(!size)return fail(415,'imageInvalid');
+if(size.width!==width||size.height!==height)return fail(400,'imageSize',{width,height});
 return bytes;
 }
 
 async function uploadAvatar(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const bytes=await readJpeg(request,AVATAR_SIZE,AVATAR_SIZE,AVATAR_MAX);
 if(bytes instanceof Response)return bytes;
 return json(await ownProfile(env,await db.saveAvatar(env,user.id,bytes)),200);
@@ -333,7 +334,7 @@ return json(await ownProfile(env,await db.saveAvatar(env,user.id,bytes)),200);
 
 async function uploadCover(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const bytes=await readJpeg(request,COVER_WIDTH,COVER_HEIGHT,COVER_MAX);
 if(bytes instanceof Response)return bytes;
 await db.saveCover(env,user.id,bytes);
@@ -342,14 +343,14 @@ return json(await ownProfile(env,await db.profile(env,user.id)),200);
 
 async function deleteCover(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 await db.deleteCover(env,user.id);
 return json(await ownProfile(env,await db.profile(env,user.id)),200);
 }
 
 async function deleteAvatar(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 return json(await ownProfile(env,await db.saveAvatar(env,user.id,null)),200);
 }
 
@@ -361,7 +362,7 @@ return /^[0-9a-f]{16}$/.test(id)?id:null;
 async function getPublicProfile(request,env){
 const id=publicIdFrom(request);
 const p=id&&await db.publicProfile(env,id);
-return p?json({...publicView(p),cover:await coverUrl(env,id)},200):fail(404,'هذا الملف غير موجود');
+return p?json({...publicView(p),cover:await coverUrl(env,id)},200):fail(404,'noProfile');
 }
 
 function jpegResponse(bytes){
@@ -376,13 +377,13 @@ return new Response(new Uint8Array(bytes),{headers:{
 async function getAvatar(request,env){
 const id=publicIdFrom(request);
 const row=id&&await db.avatar(env,id);
-return row?jpegResponse(row.avatar):fail(404,'لا توجد صورة');
+return row?jpegResponse(row.avatar):fail(404,'noImage');
 }
 
 async function getCover(request,env){
 const id=publicIdFrom(request);
 const row=id&&await db.cover(env,id);
-return row?jpegResponse(row.image):fail(404,'لا توجد صورة');
+return row?jpegResponse(row.image):fail(404,'noImage');
 }
 
 /* ---------- المنشورات ---------- */
@@ -437,7 +438,7 @@ return user?user.id:null;
 async function listPosts(request,env){
 const q=new URL(request.url).searchParams;
 const author=q.get('author');
-if(author!==null&&!/^[0-9a-f]{16}$/.test(author))return fail(404,'هذا الملف غير موجود');
+if(author!==null&&!/^[0-9a-f]{16}$/.test(author))return fail(404,'noProfile');
 const m=(q.get('before')||'').match(/^(\d{1,15})\.([0-9a-f]{16})$/);
 const before=m?{time:Number(m[1]),id:m[2]}:{time:Number.MAX_SAFE_INTEGER,id:''};
 const viewer=await viewerId(request,env);
@@ -451,7 +452,7 @@ return json({posts,next:rows.length>PAGE_SIZE?last.created_at+'.'+last.id:null,s
 async function getFamily(request,env){
 const id=publicIdFrom(request);
 const rows=id?await db.family(env,await viewerId(request,env),id):[];
-if(!rows.length)return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+if(!rows.length)return fail(404,'noPost');
 const [root,...rest]=rows.map(postView);
 return json({posts:[root,...rest.reverse()]},200);
 }
@@ -459,13 +460,13 @@ return json({posts:[root,...rest.reverse()]},200);
 async function getWork(request,env){
 const id=publicIdFrom(request);
 const w=id&&await db.work(env,await viewerId(request,env),id);
-return w?json(w,200):fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+return w?json(w,200):fail(404,'noPost');
 }
 
 async function getPost(request,env){
 const id=publicIdFrom(request);
 const r=id&&await db.post(env,await viewerId(request,env),id);
-if(!r)return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+if(!r)return fail(404,'noPost');
 return json({
 ...postView(r),
 content:r.content,
@@ -476,25 +477,25 @@ comment_list:await commentsView(env,id)
 
 async function createPost(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 // النص داخل JSON يكبر بسبب رموز الهروب، والحد الفعلي يُفحص على المحتوى نفسه
 const d=await readJson(request,POST_MAX*3);
-if(!d)return fail(400,'البيانات غير صحيحة أو أكبر من المسموح');
-if(['type','title','description','content','visibility'].some(k=>typeof d[k]!=='string'))return fail(400,'البيانات غير صحيحة');
+if(!d)return fail(400,'badOrBigData');
+if(['type','title','description','content','visibility'].some(k=>typeof d[k]!=='string'))return fail(400,'badData');
 const title=oneLine(d.title);
 const description=plainText(d.description).replace(/\n{3,}/g,'\n\n');
 const content=d.content.trim();
 const titleLength=[...title].length;
-if(titleLength<3||titleLength>60)return fail(400,'العنوان لازم يكون من 3 إلى 60 حرفاً');
-if([...description].length>200)return fail(400,'الوصف لازم ما يتجاوز 200 حرف');
-if(!['public','friends','private'].includes(d.visibility))return fail(400,'اختر من يقدر يشوف المنشور');
-if(enc.encode(content).length>POST_MAX)return fail(413,'حجم العمل أكبر من 200KB');
-if(!validWork(d.type,content))return fail(415,'نوع العمل غير مدعوم أو الملف غير مكتمل');
+if(titleLength<3||titleLength>60)return fail(400,'postTitle');
+if([...description].length>200)return fail(400,'postDesc');
+if(!['public','friends','private'].includes(d.visibility))return fail(400,'postVisibility');
+if(enc.encode(content).length>POST_MAX)return fail(413,'workTooBig');
+if(!validWork(d.type,content))return fail(415,'workType');
 let remix=null;
 if(typeof d.remix_of==='string'&&await db.canSee(env,user.id,d.remix_of))remix=d.remix_of;
 // العدّاد بنفس جدول usage وبمفتاح منفصل عن الرسائل، حتى لا يفيد حذف المنشور بتجاوز الحد
 const day='posts:'+today();
-if(!await db.takeMessage(env,user.id,day,POSTS_PER_DAY))return fail(429,'وصلت حد النشر اليومي ('+POSTS_PER_DAY+' منشورات). ارجع باچر.','POST_LIMIT');
+if(!await db.takeMessage(env,user.id,day,POSTS_PER_DAY))return fail(429,'postLimit',{limit:POSTS_PER_DAY},'POST_LIMIT');
 try{
 return json(await db.createPost(env,user.id,{type:d.type,title,description,content,visibility:d.visibility,remix_of:remix}),201);
 }catch(e){
@@ -505,18 +506,18 @@ throw e;
 
 async function deletePost(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
-return id&&await db.deletePost(env,user.id,id)?json({ok:true},200):fail(404,'هذا المنشور غير موجود أو مو إلك');
+return id&&await db.deletePost(env,user.id,id)?json({ok:true},200):fail(404,'notYourPost');
 }
 
 // للعمليات التي تحتاج دخولاً ومنشوراً يحق للمستخدم رؤيته
 function onPost(work){
 return async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
-if(!id||!await db.canSee(env,user.id,id))return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+if(!id||!await db.canSee(env,user.id,id))return fail(404,'noPost');
 return work(request,env,user,id);
 };
 }
@@ -533,19 +534,19 @@ return json({liked:false,likes:await db.likeCount(env,id)},200);
 
 const commentPost=onPost(async(request,env,user,id)=>{
 const d=await readJson(request,10000);
-if(!d||typeof d.text!=='string')return fail(400,'البيانات غير صحيحة');
+if(!d||typeof d.text!=='string')return fail(400,'badData');
 const text=plainText(d.text).replace(/\n{3,}/g,'\n\n');
-if(!text||[...text].length>500)return fail(400,'التعليق لازم يكون من 1 إلى 500 حرف');
+if(!text||[...text].length>500)return fail(400,'comment');
 await db.addComment(env,user.id,id,text);
 return json({comment_list:await commentsView(env,id)},201);
 });
 
 const reportPost=onPost(async(request,env,user,id)=>{
 const d=await readJson(request,10000);
-if(!d||typeof d.reason!=='string')return fail(400,'البيانات غير صحيحة');
+if(!d||typeof d.reason!=='string')return fail(400,'badData');
 const reason=oneLine(d.reason);
 const length=[...reason].length;
-if(length<3||length>300)return fail(400,'سبب البلاغ لازم يكون من 3 إلى 300 حرف');
+if(length<3||length>300)return fail(400,'report');
 await db.report(env,user.id,id,reason);
 return json({ok:true},201);
 });
@@ -572,36 +573,36 @@ return /^\d{1,15}$/.test(id)?Number(id):null;
 
 async function listWorks(request,env){
 const user=await sessionUser(request,env);
-return user?json({works:await worksDb.list(env,user.id)},200):fail(401,'سجّل دخولك أولاً');
+return user?json({works:await worksDb.list(env,user.id)},200):fail(401,'signInFirst');
 }
 
 async function saveWork(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const d=await readJson(request,POST_MAX*3);
-if(!d||['type','title','content'].some(k=>typeof d[k]!=='string'))return fail(400,'البيانات غير صحيحة أو أكبر من المسموح');
+if(!d||['type','title','content'].some(k=>typeof d[k]!=='string'))return fail(400,'badOrBigData');
 const content=d.content.trim();
-if(enc.encode(content).length>POST_MAX)return fail(413,'حجم العمل أكبر من 200KB');
-if(!validWork(d.type,content))return fail(415,'نوع العمل غير مدعوم أو الملف غير مكتمل');
-const title=[...oneLine(d.title)].slice(0,60).join('').trim()||'عمل بدون عنوان';
-if(!await db.takeMessage(env,user.id,'works:'+today(),WORKS_PER_DAY))return fail(429,'وصلت حد الحفظ اليومي بالمكتبة','WORK_LIMIT');
+if(enc.encode(content).length>POST_MAX)return fail(413,'workTooBig');
+if(!validWork(d.type,content))return fail(415,'workType');
+const title=[...oneLine(d.title)].slice(0,60).join('').trim()||'—';
+if(!await db.takeMessage(env,user.id,'works:'+today(),WORKS_PER_DAY))return fail(429,'workLimit',{},'WORK_LIMIT');
 await worksDb.save(env,user.id,{type:d.type,title,content});
 return json({ok:true},201);
 }
 
 async function getWorkOfMine(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=workIdFrom(request);
 const work=id&&await worksDb.one(env,user.id,id);
-return work?json(work,200):fail(404,'هذا العمل غير موجود بمكتبتك');
+return work?json(work,200):fail(404,'noWork');
 }
 
 async function deleteWork(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=workIdFrom(request);
-return id&&await worksDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'هذا العمل غير موجود بمكتبتك');
+return id&&await worksDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'noWork');
 }
 
 /* ---------- القصص ----------
@@ -672,10 +673,10 @@ const q=new URL(request.url).searchParams.get('author');
 const viewer=await viewerId(request,env);
 if(q!==null){
 const author=/^[0-9a-f]{16}$/.test(q)?await friendsDb.userId(env,q):null;
-if(!author)return fail(404,'هذا الملف غير موجود');
+if(!author)return fail(404,'noProfile');
 return json({stories:(await storiesDb.of(env,viewer,author)).map(storyView)},200);
 }
-if(!viewer)return fail(401,'سجّل دخولك أولاً');
+if(!viewer)return fail(401,'signInFirst');
 const people=new Map();
 for(const r of await storiesDb.friends(env,viewer)){
 if(!people.has(r.public_id))people.set(r.public_id,{...personView(r),stories:[]});
@@ -693,15 +694,15 @@ return {id:s.id,type:s.type,visibility:s.visibility,created_at:s.created_at,mine
 
 const createStory=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const d=await readJson(request,1000);
-if(!d)return fail(400,'البيانات غير صحيحة');
+if(!d)return fail(400,'badData');
 const media=d.mime!==undefined;
-if(media?!Object.hasOwn(MEDIA_PARTS,d.mime)||!Number.isSafeInteger(d.parts)||d.parts<1:!Number.isSafeInteger(d.work_id))return fail(400,'البيانات غير صحيحة');
-if(media&&d.parts>MEDIA_PARTS[d.mime])return fail(413,'الملف أكبر من المسموح');
-if(!['public','friends'].includes(d.visibility))return fail(400,'اختر من يقدر يشوف القصة');
+if(media?!Object.hasOwn(MEDIA_PARTS,d.mime)||!Number.isSafeInteger(d.parts)||d.parts<1:!Number.isSafeInteger(d.work_id))return fail(400,'badData');
+if(media&&d.parts>MEDIA_PARTS[d.mime])return fail(413,'fileTooBig');
+if(!['public','friends'].includes(d.visibility))return fail(400,'storyVisibility');
 const day='stories:'+today();
-if(!await db.takeMessage(env,user.id,day,STORIES_PER_DAY))return fail(429,'وصلت حد القصص اليومي ('+STORIES_PER_DAY+'). ارجع باچر.','STORY_LIMIT');
+if(!await db.takeMessage(env,user.id,day,STORIES_PER_DAY))return fail(429,'storyLimit',{limit:STORIES_PER_DAY},'STORY_LIMIT');
 let made=null;
 try{
 made=await (media?storiesDb.createMedia(env,user.id,d,d.visibility):storiesDb.create(env,user.id,d.work_id,d.visibility));
@@ -709,7 +710,7 @@ made=await (media?storiesDb.createMedia(env,user.id,d,d.visibility):storiesDb.cr
 if(!made)await db.returnMessage(env,user.id,day);
 }
 if(made)return json(made,201);
-return media?fail(507,'مساحة الصور والفيديو ممتلئة الآن. جرّب بعد قليل، أو انشر عملاً من مكتبتك.','STORY_FULL'):fail(404,'هذا العمل غير موجود بمكتبتك');
+return media?fail(507,'storyFull',{},'STORY_FULL'):fail(404,'noWork');
 });
 
 function partFrom(request){
@@ -727,14 +728,14 @@ return head.slice(4,8)==='ftyp';
 
 const addStoryPart=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request),n=partFrom(request);
-if(Number(request.headers.get('content-length'))>PART_MAX)return fail(413,'الملف أكبر من المسموح');
+if(Number(request.headers.get('content-length'))>PART_MAX)return fail(413,'fileTooBig');
 const draft=id&&n!==null&&await storiesDb.draft(env,user.id,id);
-if(!draft||n>=draft.parts)return fail(404,'انتهت مهلة الرفع. حاول مرة ثانية.');
+if(!draft||n>=draft.parts)return fail(404,'uploadExpired');
 const data=await request.text();
-if(data.length>PART_MAX)return fail(413,'الملف أكبر من المسموح');
-if(data.length<16||data.length%4||!/^[A-Za-z0-9+/]+={0,2}$/.test(data)||(n===0&&!validMedia(draft.mime,data)))return fail(415,'الملف غير صالح');
+if(data.length>PART_MAX)return fail(413,'fileTooBig');
+if(data.length<16||data.length%4||!/^[A-Za-z0-9+/]+={0,2}$/.test(data)||(n===0&&!validMedia(draft.mime,data)))return fail(415,'fileInvalid');
 return json({ready:await storiesDb.addPart(env,user.id,id,n,data)},200);
 });
 
@@ -742,18 +743,18 @@ return json({ready:await storiesDb.addPart(env,user.id,id,n,data)},200);
 const getStoryPart=story(async(request,env)=>{
 const id=publicIdFrom(request),n=partFrom(request);
 const data=id&&n!==null&&await storiesDb.part(env,await viewerId(request,env),id,n);
-return data?json({data},200):fail(404,'انتهت هذه القصة أو غير متاحة لك');
+return data?json({data},200):fail(404,'noStory');
 });
 
 const getStory=story(async(request,env)=>{
 const id=publicIdFrom(request);
 const s=id&&await storiesDb.one(env,await viewerId(request,env),id);
-return s?json(s,200):fail(404,'انتهت هذه القصة أو غير متاحة لك');
+return s?json(s,200):fail(404,'noStory');
 });
 
 const viewStory=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 if(id)await storiesDb.view(env,user.id,id).run();
 return json({ok:true},200);
@@ -761,10 +762,10 @@ return json({ok:true},200);
 
 const likeStory=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 const s=id&&await storiesDb.one(env,user.id,id);
-if(!s)return fail(404,'انتهت هذه القصة أو غير متاحة لك');
+if(!s)return fail(404,'noStory');
 const on=request.method==='POST';
 await (on?storiesDb.like:storiesDb.unlike)(env,user.id,id);
 return json({liked:on},200);
@@ -773,18 +774,18 @@ return json({liked:on},200);
 // لصاحب القصة فقط، وغيره يشوف "غير موجود"
 const storyViewers=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
-if(!id||!await storiesDb.mine(env,user.id,id))return fail(404,'هذه القصة غير موجودة أو مو إلك');
+if(!id||!await storiesDb.mine(env,user.id,id))return fail(404,'notYourStory');
 return json({viewers:(await storiesDb.viewers(env,id)).map(v=>({...personView(v),viewed_at:v.viewed_at,liked:!!v.liked}))},200);
 });
 
 const deleteStory=story(async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 const gone=id&&await storiesDb.remove(env,user.id,id);
-if(!gone)return fail(404,'هذه القصة غير موجودة أو مو إلك');
+if(!gone)return fail(404,'notYourStory');
 if(!gone.ready)await db.returnMessage(env,user.id,'stories:'+today()); // رفع لم يكتمل: لا يُحسب من الحد
 return json({ok:true},200);
 });
@@ -865,7 +866,7 @@ return {...publicView(p),public_id:p.public_id};
 
 async function getFriends(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const [friends,incoming,outgoing]=await friendsDb.lists(env,user.id);
 const threads=new Map();
 try{
@@ -876,19 +877,19 @@ return json({friends:friends.map(p=>({...personView(p),last:threads.get(p.public
 
 async function friendStatus(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 const other=id&&await friendsDb.userId(env,id);
-if(!other)return fail(404,'هذا المستخدم غير موجود');
+if(!other)return fail(404,'noUser');
 return json({state:(await friendsDb.relation(env,user.id,other)).state},200);
 }
 
 async function searchUsers(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const q=cleanText(new URL(request.url).searchParams.get('q')||'').replace(/\s+/g,' ').trim();
 const length=[...q].length;
-if(length<2||length>30)return fail(400,'اكتب من 2 إلى 30 حرفاً للبحث');
+if(length<2||length>30)return fail(400,'search');
 return json({users:(await friendsDb.search(env,user.id,q)).map(personView)},200);
 }
 
@@ -897,24 +898,24 @@ const FRIEND_ACTIONS={add:'outgoing',accept:'friends',reject:'none',cancel:'none
 
 async function changeFriend(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const text=await request.text();
 let d=null;
 try{if(text.length<=500)d=JSON.parse(text);}catch(e){}
-if(!d||typeof d.id!=='string'||!/^[0-9a-f]{16}$/.test(d.id)||typeof d.action!=='string'||!Object.hasOwn(FRIEND_ACTIONS,d.action))return fail(400,'البيانات غير صحيحة');
+if(!d||typeof d.id!=='string'||!/^[0-9a-f]{16}$/.test(d.id)||typeof d.action!=='string'||!Object.hasOwn(FRIEND_ACTIONS,d.action))return fail(400,'badData');
 const other=await friendsDb.userId(env,d.id);
-if(!other)return fail(404,'هذا المستخدم غير موجود');
-if(other===user.id)return fail(400,'ما تقدر تضيف نفسك');
+if(!other)return fail(404,'noUser');
+if(other===user.id)return fail(400,'addSelf');
 
 const {state,full}=await friendsDb[d.action](env,user.id,other);
 if(state===FRIEND_ACTIONS[d.action])return json({state},200);
 if(d.action==='add'&&state==='none'){
-if(full)return fail(409,'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')','FRIENDS_FULL');
-return fail(429,'وصلت حد طلبات الصداقة لليوم ('+FRIEND_REQUESTS_PER_DAY+' طلب). ارجع باچر وحاول مرة ثانية.','FRIEND_REQUEST_LIMIT');
+if(full)return fail(409,'friendsFull',{max:MAX_FRIENDS},'FRIENDS_FULL');
+return fail(429,'requestLimit',{limit:FRIEND_REQUESTS_PER_DAY},'FRIEND_REQUEST_LIMIT');
 }
-if(d.action==='add'&&state==='incoming')return fail(409,'هذا المستخدم أرسل لك طلب صداقة، تقدر تقبله');
-if(d.action==='accept'&&state==='incoming')return fail(409,full?'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')':'هذا المستخدم وصل الحد الأقصى للأصدقاء','FRIENDS_FULL');
-return fail(409,'تغيّرت حالة الصداقة، راجع الحالة الجديدة');
+if(d.action==='add'&&state==='incoming')return fail(409,'hasRequest');
+if(d.action==='accept'&&state==='incoming')return fail(409,full?'friendsFull':'otherFull',{max:MAX_FRIENDS},'FRIENDS_FULL');
+return fail(409,'friendChanged');
 }
 
 /* ---------- الرسائل بين الأصدقاء ----------
@@ -955,7 +956,7 @@ return n;
 
 async function getNews(request,env){
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 return json({news:await newsCount(env,user.id)},200);
 }
 
@@ -963,10 +964,10 @@ return json({news:await newsCount(env,user.id)},200);
 function withFriend(work){
 return async(request,env)=>{
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 const other=id&&await friendsDb.userId(env,id);
-if(!other||(await friendsDb.relation(env,user.id,other)).state!=='friends')return fail(403,'الرسائل متاحة بين الأصدقاء فقط','NOT_FRIENDS');
+if(!other||(await friendsDb.relation(env,user.id,other)).state!=='friends')return fail(403,'notFriends',{},'NOT_FRIENDS');
 return work(request,env,user.id,other);
 };
 }
@@ -988,11 +989,11 @@ return json({messages:rows.map(m=>({...m,mine:!!m.mine})),more,seen:await messag
 
 const sendMessageTo=withFriend(async(request,env,me,other)=>{
 const d=await readJson(request,10000);
-if(!d||typeof d.text!=='string')return fail(400,'البيانات غير صحيحة');
+if(!d||typeof d.text!=='string')return fail(400,'badData');
 const text=cleanText(d.text).replace(/\n{4,}/g,'\n\n\n').trim();
-if(!text||[...text].length>MESSAGE_MAX)return fail(400,'الرسالة لازم تكون من 1 إلى '+MESSAGE_MAX+' حرف');
+if(!text||[...text].length>MESSAGE_MAX)return fail(400,'message',{max:MESSAGE_MAX});
 const day='messages:'+today();
-if(!await db.takeMessage(env,me,day,MESSAGES_PER_DAY))return fail(429,'وصلت حد الرسائل لليوم ('+MESSAGES_PER_DAY+'). ارجع باچر.','MESSAGE_LIMIT');
+if(!await db.takeMessage(env,me,day,MESSAGES_PER_DAY))return fail(429,'messageLimit',{limit:MESSAGES_PER_DAY},'MESSAGE_LIMIT');
 try{
 await messagesDb.send(env,me,other,text);
 }catch(e){
@@ -1005,22 +1006,22 @@ return json({ok:true},201);
 /* ---------- المحادثة ---------- */
 
 async function chat(request,env){
-if(!env.GEMINI_API_KEY)return fail(500,'Server not configured');
+if(!env.GEMINI_API_KEY)return fail(500,'aiSetup');
 const user=await sessionUser(request,env);
-if(!user)return fail(401,'سجّل دخولك أولاً');
+if(!user)return fail(401,'signInFirst');
 const body=await request.text();
-if(body.length>200000)return fail(413,'Request too large');
+if(body.length>200000)return fail(413,'chatTooBig');
 
 const day=today();
 const usage=await db.takeMessage(env,user.id,day);
-if(!usage)return fail(429,'خلصت رسائلك المجانية لليوم ('+FREE_DAILY_LIMIT+' رسالة). ارجع باچر وتتجدد.','DAILY_LIMIT',{'x-remaining':'0'});
+if(!usage)return fail(429,'dailyLimit',{limit:FREE_DAILY_LIMIT},'DAILY_LIMIT',{'x-remaining':'0'});
 
 let res;
 try{
 res=await askGemini(env,body);
 }catch(e){
 console.error(e);
-res=fail(502,'ما كدرت أتصل بالذكاء الاصطناعي، حاول مرة ثانية');
+res=fail(502,'aiOffline');
 }
 // الرسالة الفاشلة ما تنحسب على المستخدم
 if(!res.ok)await db.returnMessage(env,user.id,day);
@@ -1048,7 +1049,7 @@ return new Response(last.body,{status:last.status,headers:{'content-type':'appli
 
 async function me(request,env){
 const user=await sessionUser(request,env);
-return user?account(env,user):fail(401,'سجّل دخولك أولاً');
+return user?account(env,user):fail(401,'signInFirst');
 }
 
 const ROUTES={
@@ -1090,17 +1091,17 @@ async fetch(request,env,ctx){
 const url=new URL(request.url);
 if(!Object.hasOwn(ROUTES,url.pathname))return env.ASSETS.fetch(request);
 const route=ROUTES[url.pathname];
-if(!Object.hasOwn(route,request.method))return fail(405,'Method not allowed');
-if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fail(403,'Forbidden');
+if(!Object.hasOwn(route,request.method))return fail(405,'method');
+if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fail(403,'forbidden');
 const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
-if(missing.length)return fail(500,'إعداد الخادم غير مكتمل. الناقص: '+missing.join(' و '));
+if(missing.length)return fail(500,'serverSetup',{names:missing.join(', ')});
 // أي طلب للسيرفر يحذف القصص المنتهية، مرة بالدقيقة على الأكثر وبدون تأخير الرد
 if(Date.now()-lastPurge>60000)ctx.waitUntil(purgeStories(env));
 try{
 return await route[request.method](request,env);
 }catch(e){
 console.error(e);
-return fail(500,'صار خطأ في الخادم، حاول مرة ثانية');
+return fail(500,'server');
 }
 }
 };
