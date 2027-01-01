@@ -1,4 +1,7 @@
-const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل.';
+const SYSTEM='أنت Enkidu AI، مساعد ذكي ودود. أجب دائماً بلغة عربية فصحى مبسطة وواضحة، حتى لو كتب المستخدم بالعامية، إلا إذا طلب لغة أخرى. اجعل ردودك مختصرة ومباشرة إلا إذا طلب المستخدم التفصيل. '+
+'إذا طلب المستخدم لعبة أو صفحة أو تطبيقاً، فاكتب ملف HTML واحداً كاملاً داخل كتلة ```html تبدأ بـ <!DOCTYPE html> وتنتهي بـ </html>، وفيه كل CSS وJavaScript، بدون أي مكتبات أو صور أو خطوط أو روابط خارجية، وبدون localStorage أو cookies أو alert أو prompt أو confirm، ويعمل باللمس وبلوحة المفاتيح وعلى شاشة الهاتف. '+
+'إذا طلب رسماً أو شعاراً أو أيقونة، فاكتب SVG واحداً كاملاً داخل كتلة ```svg يبدأ بـ <svg وفيه xmlns وviewBox وينتهي بـ </svg>. '+
+'اجعل الكود مضغوطاً وقصيراً قدر الإمكان حتى يكتمل في رد واحد، ولا تترك أي جزء ناقص، واجعل الشرح خارج الكتلة جملة أو جملتين. وعند تعديل عمل سابق اكتب الملف كاملاً من جديد.';
 const USER_KEY='enkidu-user';
 
 const input=document.getElementById('input');
@@ -35,10 +38,18 @@ if(location.hash==='#profile')closeProfile();
 toggleDrawer(false);
 }
 
+// يعرض شاشة الدخول فوق الصفحة المفتوحة، وبعد الدخول نرجع لنفس الصفحة
+function askLogin(msg){
+showAuth(msg);
+closePublish();
+$('profile').hidden=$('posts').hidden=true;
+}
+
 function setQuota(remaining,limit){
 const q=$('quota');
 if(limit)q.dataset.limit=limit;
-q.textContent='المتبقي اليوم: '+remaining+' من '+q.dataset.limit;
+q.textContent='باقي '+remaining+' من '+q.dataset.limit;
+q.title='الرسائل المتبقية اليوم';
 q.classList.toggle('empty',remaining===0);
 q.hidden=!q.dataset.limit;
 }
@@ -77,6 +88,7 @@ const d=await r.json().catch(()=>({}));
 if(r.ok){
 $('authForm').reset();
 enter(d);
+openFromLink();
 }else{
 msg.textContent=(d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية';
 }
@@ -121,6 +133,87 @@ const NO_NAME='عضو بدون اسم';
 let profile=null;
 let profileRequest=0;
 
+/* الختم: مثل الختم الأسطواني في سومر، توقيع بصري ثابت لكل مستخدم يُشتق من معرّفه العام.
+الحجر والرموز لا تتغير أبداً، والمستوى يزيد النقوش فقط. */
+const STONES=[['#d08a5b','#341a0c'],['#3f5fd0','#eef1ff'],['#b8432f','#ffe9df'],['#e4d9c1','#42382a'],['#2c8468','#e2fff2'],['#59607a','#f1f2f8'],['#d9a93a','#3d2a05']];
+const GLYPHS=[
+'M12 2v20M2 12h20M5 5l14 14M19 5L5 19', // نجمة
+'M17 4a9 9 0 1 0 3 12A8 8 0 0 1 17 4z', // هلال
+'M12 22V9M12 9C9 4 5 5 3 8M12 9c3-5 7-4 9-1M12 9c-4 0-6 3-6 6M12 9c4 0 6 3 6 6', // نخلة
+'M2 7q5-5 10 0t10 0M2 13q5-5 10 0t10 0M2 19q5-5 10 0t10 0', // نهر
+'M2 21L9 7l4 8 3-5 6 11z', // جبل
+'M2 12q10-11 20 0q-10 11-20 0zM12 9v6M9 12h6', // عين
+'M3 4q0 9 9 9t9-9M12 13v8M8 21h8', // قرنا ثور
+'M3 12q7-8 14 0q-7 8-14 0zM17 12l5-5v10z', // سمكة
+'M3 21h18M5 21v-5h14v5M8 16v-5h8v5M10.5 11V6h3v5', // زقورة
+'M12 3v18M7 7v14M17 7v14M5 13h14' // قصب
+];
+
+function sealOf(id){
+let h=2166136261;
+for(const c of id||'')h=Math.imul(h^c.charCodeAt(0),16777619)>>>0;
+const stone=STONES[h%STONES.length];
+const pool=GLYPHS.slice();
+const glyphs=[];
+while(pool.length){h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;glyphs.push(pool.splice(h%pool.length,1)[0]);}
+// سطر من خمس علامات مسمارية يفرّق بين ختمين لهما نفس الرمز
+let marks='';
+for(let i=0;i<5;i++){
+h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;
+const x=8+i*6;
+marks+=['M'+x+' 29v5','M'+(x-2)+' 29l2 5 2-5','M'+(x-2)+' 34l2-5 2 5','M'+x+' 31.5h.01'][h%4];
+}
+return {stone,glyphs,marks};
+}
+
+function drawing(box,stone){
+const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+s.setAttribute('viewBox',box);
+s.setAttribute('aria-hidden','true');
+s.setAttribute('class','seal');
+s.style.background=stone[0];
+s.style.color=stone[1];
+s.add=(d,transform,width=2)=>{
+const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+p.setAttribute('d',d);
+if(transform)p.setAttribute('transform',transform);
+p.setAttribute('stroke-width',width);
+s.appendChild(p);
+};
+return s;
+}
+
+function seal(id,level){
+const {stone,glyphs,marks}=sealOf(id);
+const s=drawing('0 0 40 40',stone);
+s.add(glyphs[0],'translate(9.5 4) scale(.875)',2.6);
+s.add(marks,null,1.9);
+if(level>=3)s.add('M3.5 11v18M36.5 11v18',null,1.4);
+if(level>=6)s.add('M12 37.5h16',null,1.4);
+return s;
+}
+
+// الغلاف الافتراضي: طبعة الختم وهو يتدحرج على الطين. رمزان بالبداية، ورمز إضافي مع كل مستوى
+function frieze(id,level){
+const {stone,glyphs}=sealOf(id);
+const used=glyphs.slice(0,Math.min(1+level,glyphs.length));
+const s=drawing('0 0 360 150',stone);
+s.setAttribute('preserveAspectRatio','xMidYMid slice');
+for(let row=0;row<3;row++)for(let i=-1;i<9;i++)s.add(used[(i+1+row)%used.length],'translate('+(8+i*40+row%2*20)+' '+(23+row*40)+')');
+let edge='';
+for(let x=0;x<360;x+=12)edge+='M'+x+' 5l6 6 6-6M'+x+' 145l6-6 6 6';
+s.add(edge,null,1.4);
+return s;
+}
+
+function drawCover(el,p){
+if(!p.cover){el.replaceChildren(frieze(p.public_id,p.level));return;}
+const img=document.createElement('img');
+img.src=p.cover;
+img.alt='';
+el.replaceChildren(img);
+}
+
 function drawAvatar(el,p){
 el.textContent='';
 const name=(p&&p.display_name)||'';
@@ -130,7 +223,8 @@ img.src=p.avatar;
 img.alt='';
 el.appendChild(img);
 }else{
-el.textContent=name?[...name][0]:'👤';
+if(p&&p.public_id)el.appendChild(seal(p.public_id,p.level));
+else el.textContent=name?[...name][0]:'؟';
 }
 }
 
@@ -150,23 +244,29 @@ function showProfile(p,own){
 $('profileMsg').textContent='';
 $('profileForm').hidden=true;
 drawAvatar($('pAvatar'),p);
+drawCover($('pCover'),p);
+$('shareProfile').hidden=false;
+$('shareProfile').onclick=()=>shareLink('#u/'+p.public_id,p.display_name||NO_NAME);
 $('pName').textContent=p.display_name||NO_NAME;
-$('pLevel').textContent='المستوى '+p.level;
+$('pLevel').textContent=p.level;
+$('pCount').textContent=$('pLikes').textContent='–';
 $('pRank').textContent=p.rank;
 $('pBio').textContent=p.bio||(own?'ما كتبت نبذة بعد.':'');
 $('pOwn').hidden=!own;
+// الحلقة حول الصورة = التقدم للمستوى التالي
+$('pRing').style.setProperty('--p',own?p.level_xp/p.level_need*100+'%':'0%');
 if(own){
-$('pBar').setAttribute('aria-valuemax',p.level_need);
-$('pBar').setAttribute('aria-valuenow',p.level_xp);
-$('pBar').firstElementChild.style.width=(p.level_xp/p.level_need*100)+'%';
-$('pXp').textContent='باقي '+(p.level_need-p.level_xp)+' XP للمستوى '+(p.level+1)+' (مجموعك '+p.xp+' XP)';
+$('pXp').textContent='باقي '+(p.level_need-p.level_xp)+' XP للمستوى '+(p.level+1);
 }
 $('profileView').hidden=false;
 }
 
 function editProfile(on){
-if(!on){showProfile(profile,true);return;}
+if(!on){openFromLink();return;}
 $('profileMsg').textContent='';
+$('shareProfile').hidden=true;
+drawCover($('eCover'),profile);
+$('removeCover').hidden=!profile.cover;
 drawAvatar($('eAvatar'),profile);
 $('removeAvatar').hidden=!profile.avatar;
 $('eName').value=profile.display_name||'';
@@ -180,23 +280,34 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم
+// #profile = ملفي، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
+closePlayer();
+closePublish();
+openPosts(ticket);
+const tab=own?'profile':other||/^#post/.test(location.hash)?'posts':'chat';
+document.querySelectorAll('#tabs a').forEach(a=>{
+if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
+else a.removeAttribute('aria-current');
+});
+$('profileBack').hidden=own;
 $('profile').hidden=!own&&!other;
 if(!own&&!other)return;
 if(own&&!user){showAuth();return;}
 toggleDrawer(false);
 $('profileTitle').textContent=own?'ملفي':'الملف الشخصي';
-$('profileView').hidden=$('profileForm').hidden=true;
+$('profileView').hidden=$('profileForm').hidden=$('shareProfile').hidden=true;
 $('profileMsg').textContent='جاري التحميل...';
 try{
 const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
 if(ticket!==profileRequest)return;
 if(own)setProfile(p);
+if(other)p.public_id=other[1];
 showProfile(p,own);
+listPosts($('pPosts'),own?p.public_id:other[1],ticket,own?'ما نشرت أي عمل بعد.':'لا توجد أعمال منشورة.',own);
 }catch(e){
 if(ticket===profileRequest)$('profileMsg').textContent=e.message;
 }
@@ -210,7 +321,7 @@ r=await fetch(url,options);
 throw new Error('ما كدرت أتصل. تأكد من الإنترنت.');
 }
 const d=await r.json().catch(()=>({}));
-if(r.status===401)showAuth('انتهت جلستك، سجّل دخولك من جديد');
+if(r.status===401)askLogin(user?'انتهت جلستك، سجّل دخولك من جديد':'سجّل دخولك أولاً');
 if(!r.ok)throw new Error((d.error&&d.error.message)||'صار خطأ ('+r.status+')، حاول مرة ثانية');
 return d;
 }
@@ -232,24 +343,26 @@ if(ticket===profileRequest)msg.textContent=e.message;
 buttons.forEach(b=>{b.disabled=false;});
 }
 
-// يقص الصورة مربعة من الوسط، يصغّرها إلى 256×256، ويضغطها JPEG تحت 100KB
-async function shrinkImage(file){
+// يقص الصورة من الوسط بالأبعاد المطلوبة، ويضغطها JPEG تحت الحد
+async function shrinkImage(file,width,height,max){
 const url=URL.createObjectURL(file);
 try{
 const img=new Image();
 img.src=url;
 await img.decode();
-const side=Math.min(img.naturalWidth,img.naturalHeight);
+const scale=Math.min(img.naturalWidth/width,img.naturalHeight/height);
+const w=width*scale,h=height*scale;
 const canvas=document.createElement('canvas');
-canvas.width=canvas.height=256;
+canvas.width=width;
+canvas.height=height;
 const g=canvas.getContext('2d');
 g.fillStyle='#202635';
-g.fillRect(0,0,256,256);
+g.fillRect(0,0,width,height);
 g.imageSmoothingQuality='high';
-g.drawImage(img,(img.naturalWidth-side)/2,(img.naturalHeight-side)/2,side,side,0,0,256,256);
+g.drawImage(img,(img.naturalWidth-w)/2,(img.naturalHeight-h)/2,w,h,0,0,width,height);
 for(const quality of [.85,.7,.5,.3]){
 const blob=await new Promise(ok=>canvas.toBlob(ok,'image/jpeg',quality));
-if(blob&&blob.size<=100*1024)return blob;
+if(blob&&blob.size<=max)return blob;
 }
 }catch(e){
 }finally{
@@ -272,12 +385,34 @@ e.target.value='';
 if(file)changeProfile(async()=>profileApi('/api/profile/avatar',{
 method:'POST',
 headers:{'content-type':'image/jpeg'},
-body:await shrinkImage(file)
+body:await shrinkImage(file,256,256,100*1024)
 }),avatarChanged);
 };
 
 $('removeAvatar').onclick=()=>{
 if(confirm('تحذف صورتك الشخصية؟'))changeProfile(()=>profileApi('/api/profile/avatar',{method:'DELETE'}),avatarChanged);
+};
+
+function coverChanged(){
+drawCover($('eCover'),profile);
+$('removeCover').hidden=!profile.cover;
+$('profileMsg').textContent='تم حفظ الغلاف ✓';
+}
+
+$('pickCover').onclick=()=>$('coverFile').click();
+
+$('coverFile').onchange=e=>{
+const file=e.target.files[0];
+e.target.value='';
+if(file)changeProfile(async()=>profileApi('/api/profile/cover',{
+method:'POST',
+headers:{'content-type':'image/jpeg'},
+body:await shrinkImage(file,960,400,200*1024)
+}),coverChanged);
+};
+
+$('removeCover').onclick=()=>{
+if(confirm('تحذف صورة الغلاف؟'))changeProfile(()=>profileApi('/api/profile/cover',{method:'DELETE'}),coverChanged);
 };
 
 $('profileForm').addEventListener('submit',e=>{
@@ -287,12 +422,690 @@ changeProfile(()=>profileApi('/api/profile',{
 method:'POST',
 headers:{'content-type':'application/json'},
 body:JSON.stringify({display_name:$('eName').value,bio:$('eBio').value})
-}),()=>showProfile(profile,true));
+}),openFromLink);
 });
 
-$('shareProfile').onclick=e=>copyText(location.origin+'/#u/'+profile.public_id,e.target);
+$('profileBack').onclick=()=>{if(history.length>1)history.back();else location.hash='#posts';};
+// مشاركة الجهاز نفسها إن وجدت، وإلا ينسخ الرابط
+async function shareLink(hash,title){
+const url=location.origin+'/'+hash;
+if(navigator.share){
+try{
+await navigator.share({title,url});
+return;
+}catch(e){
+if(e.name==='AbortError')return;
+}
+}
+await copyText(url,{});
+const t=$('toast');
+t.textContent='تم نسخ الرابط ✓';
+t.hidden=false;
+clearTimeout(t.timer);
+t.timer=setTimeout(()=>{t.hidden=true;},2000);
+}
 
 window.addEventListener('hashchange',openFromLink);
+
+/* ---------- المنشورات ---------- */
+
+const TYPES={html:'لعبة / صفحة',svg:'رسم',markdown:'مستند'};
+const VISIBILITY={public:'عام',friends:'أصدقاء فقط',private:'خاص'};
+const WORK_MAX=200*1024;
+let post=null;
+let pending=null;
+let backTo='#posts';
+let justPublished=null;
+
+function el(tag,cls,text){
+const e=document.createElement(tag);
+if(cls)e.className=cls;
+if(text!==undefined)e.textContent=text;
+return e;
+}
+
+// name اسم ثابت من رموز index.html، وليس نصاً من المستخدم
+function icon(name){
+const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+s.setAttribute('class','i');
+s.setAttribute('aria-hidden','true');
+const u=document.createElementNS('http://www.w3.org/2000/svg','use');
+u.setAttribute('href','#i-'+name);
+s.appendChild(u);
+return s;
+}
+
+function when(ms){return new Date(ms).toLocaleString('ar-IQ-u-nu-latn',{dateStyle:'medium',timeStyle:'short'});}
+
+const ago=new Intl.RelativeTimeFormat('ar-u-nu-latn',{numeric:'auto'});
+function since(ms){
+const s=(Date.now()-ms)/1000;
+if(s<60)return 'الآن';
+for(const [unit,size,max] of [['minute',60,3600],['hour',3600,86400],['day',86400,604800]])if(s<max)return ago.format(-Math.floor(s/size),unit);
+return new Date(ms).toLocaleDateString('ar-IQ-u-nu-latn',{dateStyle:'medium'});
+}
+
+function fillAuthor(a,p,time){
+const pic=el('span','avatar');
+drawAvatar(pic,p);
+const who=el('span','who');
+const name=el('b','',p.display_name||NO_NAME);
+name.dir='auto';
+const line=el('small');
+line.append(el('span','level','المستوى '+p.level),' · '+since(time));
+who.append(name,line);
+a.replaceChildren(pic,who);
+if(p.public_id)a.href='#u/'+p.public_id;
+else a.removeAttribute('href');
+return a;
+}
+
+/* ---------- معاينة الأعمال ----------
+صورة ثابتة للعمل في القوائم. sandbox فارغ، يعني حتى السكربت ممنوع،
+فلا يقدر عمل ثقيل أو مؤذٍ يجمّد الصفحة قبل أن يضغط المستخدم "تشغيل". */
+
+const PREVIEW_WIDTH=360;
+const COVERS=[['#f2b84b','#4a2c0a'],['#e8684a','#ffe9dc'],['#2f8f83','#d8fff4'],['#3767d6','#dce8ff'],['#d9d2f7','#41318a'],['#c94f7c','#ffe3ee']];
+const loaders=new WeakMap();
+const works=new Map();
+
+const previews=new IntersectionObserver(items=>items.forEach(async x=>{
+const box=x.target;
+box.seen=x.isIntersecting;
+if(!box.seen){box.replaceChildren();return;}
+try{
+const work=await loaders.get(box)();
+if(box.seen&&!box.firstChild)drawPreview(box,work);
+}catch(e){}
+}),{rootMargin:'300px'});
+
+function preview(load){
+const box=el('div','preview');
+box.inert=true;
+loaders.set(box,load);
+previews.observe(box);
+return box;
+}
+
+function postWork(id){
+if(!works.has(id)){
+if(works.size>60)works.delete(works.keys().next().value);
+const w=profileApi('/api/post/work?id='+id);
+w.catch(()=>works.delete(id));
+works.set(id,w);
+}
+return works.get(id);
+}
+
+function drawPreview(box,work){
+let inner;
+if(work.type==='markdown'){
+inner=el('div','paper msg');
+inner.dir='auto';
+inner.innerHTML=md(work.content.slice(0,1500));
+}else if(work.type==='html'&&needsScript(work.content)){
+box.replaceChildren(pixelCover(work.content));
+return;
+}else{
+inner=document.createElement('iframe');
+inner.setAttribute('sandbox','');
+inner.srcdoc=frameDoc(work)+(work.type==='svg'?'<style>svg{transform:scale(1.01)}</style>':''); // يخفي خط التقريب عند الحافة
+}
+const scale=box.clientWidth/PREVIEW_WIDTH;
+inner.style.width=PREVIEW_WIDTH+'px';
+inner.style.height=box.clientHeight/scale+'px';
+inner.style.transform='scale('+scale+')';
+box.replaceChildren(inner);
+}
+
+// الألعاب التي ترسم بالسكربت تظهر فارغة في المعاينة الثابتة، فنعطيها غلافاً
+function needsScript(html){
+const d=new DOMParser().parseFromString(html,'text/html');
+if(d.querySelector('canvas'))return true;
+d.querySelectorAll('script,style,template').forEach(x=>x.remove());
+return !d.querySelector('svg,img')&&d.body.textContent.trim().length<25;
+}
+
+// شخصية بكسل متناظرة، مختلفة لكل عمل
+function pixelCover(text){
+let h=2166136261;
+for(let i=0;i<text.length;i++)h=Math.imul(h^text.charCodeAt(i),16777619)>>>0;
+const [bg,fg]=COVERS[h%COVERS.length];
+const next=()=>{h^=h<<13;h^=h>>>17;h^=h<<5;return h>>>0;};
+let d='';
+for(let y=0;y<8;y++)for(let x=0;x<4;x++){
+const body=x>0&&y>0&&y<7;
+const eye=y===3&&x===2;
+if(!eye&&next()%100<(body?78:38))d+='M'+x+' '+y+'h1v1h-1zM'+(7-x)+' '+y+'h1v1h-1z';
+}
+const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+s.setAttribute('viewBox','-4 -6 16 20');
+s.setAttribute('preserveAspectRatio','xMidYMid slice');
+s.setAttribute('shape-rendering','crispEdges');
+s.style.background=bg;
+const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+p.setAttribute('d',d);
+p.setAttribute('fill',fg);
+s.appendChild(p);
+return s;
+}
+
+// صورة العمل وفوقها زر التشغيل
+function media(type,title,load){
+const box=el('div','media');
+box.appendChild(preview(load));
+const b=el('button','cover');
+b.type='button';
+b.setAttribute('aria-label','تشغيل '+title);
+const pill=el('span','playpill');
+pill.append(icon('play'),'تشغيل');
+b.appendChild(pill);
+b.onclick=async()=>{
+try{openPlayer({...await load(),title});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
+};
+box.appendChild(b);
+return box;
+}
+
+function gridItem(p){
+const a=el('a','tile');
+a.href='#post/'+p.id;
+a.setAttribute('aria-label',p.title+(p.visibility==='public'?'':' ('+VISIBILITY[p.visibility]+')'));
+a.append(preview(()=>postWork(p.id)),icon(p.visibility==='public'?p.type:'lock'));
+return a;
+}
+
+function drawLike(btn,p){
+btn.replaceChildren(icon('heart'),String(p.likes));
+btn.setAttribute('aria-label','إعجاب ('+p.likes+')');
+btn.setAttribute('aria-pressed',p.liked);
+}
+
+/* ---------- السلالة ----------
+البطاقة ليست منشوراً واحداً بل فكرة: تبدأ بالأصل، وكل "عدّل عليه" يضيف لها تطوّراً من شخص آخر.
+السحب للأعلى = فكرة ثانية، والسحب للجانب = كيف تطورت نفس الفكرة. */
+
+const seen=new IntersectionObserver(items=>items.forEach(x=>{
+if(!x.isIntersecting)return;
+seen.unobserve(x.target);
+x.target.grow();
+}),{rootMargin:'400px'});
+
+function stepName(list,i){return i===0?'الأصل':'التطوّر '+i;}
+
+function stepOf(list,i){return stepName(list,i)+(i?' من '+(list.length-1):'');}
+
+// سلسلة أختام أصحاب التطوّرات
+function chain(list,current,pick){
+const box=el('div','chain');
+box.append(...list.map((p,i)=>{
+const b=el('button','link');
+b.type='button';
+b.setAttribute('aria-label',stepName(list,i)+'، '+(p.author.display_name||NO_NAME));
+b.appendChild(seal(p.author.public_id,p.author.level));
+b.onclick=()=>pick(i);
+return b;
+}));
+box.mark=i=>{
+[...box.children].forEach((b,k)=>{
+if(k===i)b.setAttribute('aria-current','step');
+else b.removeAttribute('aria-current');
+});
+const b=box.children[i];
+box.scrollBy({left:b.getBoundingClientRect().left+b.offsetWidth/2-box.getBoundingClientRect().left-box.clientWidth/2,behavior:'smooth'});
+};
+requestAnimationFrame(()=>box.mark(current));
+return box;
+}
+
+function stepMedia(p){
+const load=()=>postWork(p.id);
+if(p.type!=='markdown')return media(p.type,p.title,load);
+const view=el('a','media');
+view.href='#post/'+p.id;
+view.setAttribute('aria-label','قراءة '+p.title);
+const pill=el('span','playpill');
+pill.append(icon('markdown'),'قراءة');
+view.append(preview(load),pill);
+return view;
+}
+
+function feedCard(first){
+const card=el('article','card');
+const title=el('a','cardtitle');
+const name=el('h2');
+name.dir='auto';
+const step=el('small');
+title.append(name,step);
+const reel=el('div','reel');
+const line=el('div');
+const foot=el('div','cardfoot');
+const desc=el('p','desc clamp');
+desc.dir='auto';
+card.append(title,reel,line,desc,foot);
+
+let list=[first],now=-1;
+const show=i=>{
+if(i===now)return;
+now=i;
+const p=list[i];
+title.href='#post/'+p.id;
+name.textContent=p.title;
+step.textContent=list.length>1?stepOf(list,i):'';
+desc.textContent=p.description;
+desc.hidden=!p.description;
+if(line.firstChild)line.firstChild.mark(i);
+
+const like=el('button','act');
+drawLike(like,p);
+like.onclick=async()=>{
+if(like.disabled)return;
+like.disabled=true;
+try{
+Object.assign(p,await profileApi('/api/post/like?id='+p.id,{method:p.liked?'DELETE':'POST'}));
+drawLike(like,p);
+}catch(e){$('postsMsg').textContent=e.message;}
+like.disabled=false;
+};
+const talk=el('a','act');
+talk.href='#post/'+p.id;
+talk.setAttribute('aria-label','التعليقات ('+p.comments+')');
+talk.append(icon('chat'),String(p.comments));
+const share=el('button','act');
+share.setAttribute('aria-label','مشاركة');
+share.appendChild(icon('share'));
+share.onclick=()=>shareLink('#post/'+p.id,p.title);
+const edit=el('button','act grow');
+edit.append(icon('edit'),'عدّل عليه');
+edit.onclick=async()=>{
+try{remix({...p,...await postWork(p.id)});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
+};
+const capsule=el('div','capsule');
+capsule.append(like,talk,share);
+const dock=el('div','dock');
+dock.append(capsule,edit);
+foot.replaceChildren(fillAuthor(el('a','author'),p.author,p.created_at),dock);
+};
+const go=(i,behavior)=>{
+const m=reel.children[i].getBoundingClientRect(),b=reel.getBoundingClientRect();
+reel.scrollBy({left:m.left+m.width/2-b.left-b.width/2,behavior});
+};
+reel.appendChild(stepMedia(first));
+show(0);
+
+if(first.grown||first.root!==first.id){
+card.grow=async()=>{
+let d;
+try{d=await profileApi('/api/post/family?id='+first.id);}catch(e){return;}
+if(d.posts.length<2||!card.isConnected)return;
+list=d.posts;
+const at=Math.max(0,list.findIndex(p=>p.id===first.id));
+reel.replaceChildren(...list.map(stepMedia));
+card.classList.add('family');
+line.replaceChildren(chain(list,at,i=>go(i,'smooth')));
+go(at,'instant');
+now=-1;
+show(at);
+reel.onscroll=()=>{
+const mid=reel.getBoundingClientRect();
+const x=mid.left+mid.width/2;
+let best=0,gap=Infinity;
+[...reel.children].forEach((m,i)=>{
+const b=m.getBoundingClientRect(),g=Math.abs(b.left+b.width/2-x);
+if(g<gap){gap=g;best=i;}
+});
+show(best);
+};
+};
+seen.observe(card);
+}
+return card;
+}
+
+function skeleton(grid){
+const box=el('div',grid?'skel grid':'skel');
+for(let i=0;i<(grid?3:1);i++)box.appendChild(el('div'));
+return box;
+}
+
+function emptyBox(text,own){
+const box=el('div','empty');
+box.append(icon('grid'),el('p','',text));
+if(own){
+const a=el('a','primary','اصنع عملاً الآن');
+a.href='#';
+box.appendChild(a);
+}
+return box;
+}
+
+// يعرض أحدث الأعمال: للكل، أو لمستخدم واحد إذا انعطى author
+async function listPosts(box,author,ticket,empty,own){
+box.replaceChildren(skeleton(!!author));
+let next=null;
+const roots=new Set(); // كل سلالة تظهر مرة واحدة
+const load=async()=>{
+const q=new URLSearchParams();
+if(author)q.set('author',author);
+if(next)q.set('before',next);
+const d=await profileApi('/api/posts?'+q);
+if(ticket!==profileRequest)return;
+if(d.stats){
+$('pCount').textContent=d.stats.posts;
+$('pLikes').textContent=d.stats.likes;
+}
+box.lastChild.remove(); // التحميل أو زر المزيد
+const fresh=author?d.posts:d.posts.filter(p=>!roots.has(p.root)&&roots.add(p.root));
+box.append(...fresh.map(author?gridItem:feedCard));
+next=d.next;
+if(next){
+const more=el('button','secondary','عرض المزيد');
+more.onclick=()=>{
+more.disabled=true;
+load().catch(e=>{more.disabled=false;more.textContent=e.message+' اضغط للمحاولة.';});
+};
+box.appendChild(more);
+}else if(!box.children.length)box.appendChild(emptyBox(empty,own));
+};
+try{
+await load();
+}catch(e){
+if(ticket===profileRequest)box.replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+async function openPosts(ticket){
+const one=location.hash.match(/^#post\/([0-9a-f]{16})$/);
+const all=location.hash==='#posts';
+$('posts').hidden=!one&&!all;
+if(!one){
+post=null;
+if(/^#(posts|profile|u\/.+)$/.test(location.hash))backTo=location.hash;
+}
+if(!one&&!all)return;
+toggleDrawer(false);
+$('postsTitle').textContent=one?'المنشور':'المنشورات';
+$('feed').hidden=!all;
+$('posts').classList.toggle('full',!!one);
+$('postBack').hidden=!one;
+$('post').hidden=true;
+$('postsMsg').textContent='';
+$('posts').scrollTop=0;
+if(all){listPosts($('feed'),null,ticket,'لا توجد منشورات بعد. كن أول من ينشر!',!!user);return;}
+$('postsMsg').textContent='جاري التحميل...';
+try{
+const p=await profileApi('/api/post?id='+one[1]);
+if(ticket!==profileRequest)return;
+$('postsMsg').textContent='';
+showPost(p);
+}catch(e){
+if(ticket===profileRequest)$('postsMsg').textContent=e.message;
+}
+}
+
+function showLike(){
+drawLike($('postLike'),post);
+}
+
+function showComments(){
+$('postTalk').replaceChildren(icon('chat'),String(post.comments));
+$('postTalk').setAttribute('aria-label','اكتب تعليقاً ('+post.comments+')');
+$('commentsTitle').textContent=post.comments?'التعليقات ('+post.comments+')':'لا توجد تعليقات بعد';
+$('commentList').replaceChildren(...post.comment_list.map(c=>{
+const box=el('div','comment');
+const text=el('p','',c.text);
+text.dir='auto';
+box.append(fillAuthor(el('a','author'),c.author,c.created_at),text);
+return box;
+}));
+}
+
+function showPost(p){
+post=p;
+fillAuthor($('postAuthor'),p.author,p.created_at);
+$('postTitle').textContent=p.title;
+$('postDesc').textContent=p.description;
+$('postDesc').hidden=!p.description;
+$('postRemix').hidden=!p.remix_of;
+if(p.remix_of){
+$('postRemix').textContent='معدّل من: '+p.remix_of.title;
+$('postRemix').href='#post/'+p.remix_of.id;
+}
+$('postInfo').textContent=TYPES[p.type]+' · '+VISIBILITY[p.visibility]+' · '+when(p.created_at);
+// المستند يُعرض بنفس محوّل Markdown الآمن للردود. أما HTML وSVG فلا يعملان إلا داخل openPlayer
+const doc=p.type==='markdown';
+$('postDoc').hidden=!doc;
+$('postDoc').innerHTML=doc?md(p.content):'';
+$('postMedia').replaceChildren(...doc?[]:[media(p.type,p.title,async()=>p)]);
+const mark=el('div','stamp'+(justPublished===p.id?' fresh':''));
+mark.appendChild(seal(p.author.public_id,p.author.level));
+(doc?$('postDoc'):$('postMedia').firstChild).appendChild(mark);
+justPublished=null;
+$('postChain').replaceChildren();
+profileApi('/api/post/family?id='+p.id).then(d=>{
+if(post!==p||d.posts.length<2)return;
+const at=d.posts.findIndex(x=>x.id===p.id);
+$('postChain').replaceChildren(chain(d.posts,at,i=>{location.hash='#post/'+d.posts[i].id;}),el('small','',at<0?'':stepOf(d.posts,at)));
+}).catch(()=>{});
+$('postDelete').hidden=!p.mine;
+$('postShare').hidden=p.visibility!=='public'; // رابط العمل المخفي لا يفتح عند غير صاحبه
+$('postReport').hidden=p.mine;
+$('reportForm').hidden=true;
+$('reportForm').reset();
+$('commentForm').reset();
+showLike();
+showComments();
+$('post').hidden=false;
+}
+
+// ينفّذ عملية على المنشور المفتوح، ويقفل الزر حتى تنتهي
+async function postAction(btn,url,options,done){
+if(btn.disabled)return;
+const p=post;
+btn.disabled=true;
+$('postsMsg').textContent='';
+try{
+const d=await profileApi(url+'?id='+p.id,options);
+if(post===p)done(d,p);
+}catch(e){
+if(post===p){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
+}
+btn.disabled=false;
+}
+
+function sendJson(data){
+return {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)};
+}
+
+$('postBack').onclick=()=>{location.hash=backTo;};
+$('postTalk').onclick=()=>$('commentText').focus();
+$('postShare').onclick=()=>shareLink('#post/'+post.id,post.title);
+$('postEdit').onclick=()=>remix(post);
+$('reportForm').querySelectorAll('.chips button').forEach(b=>{b.onclick=()=>{$('reportReason').value=b.textContent;};});
+$('postReport').onclick=()=>{$('reportForm').hidden=!$('reportForm').hidden;};
+$('postLike').onclick=e=>postAction(e.currentTarget,'/api/post/like',{method:post.liked?'DELETE':'POST'},(d,p)=>{
+Object.assign(p,d);
+showLike();
+});
+$('postDelete').onclick=e=>{
+if(confirm('تحذف هذا المنشور نهائياً؟'))postAction(e.currentTarget,'/api/post',{method:'DELETE'},()=>{location.hash=backTo;});
+};
+$('reportForm').addEventListener('submit',e=>{
+e.preventDefault();
+postAction(e.target.querySelector('[type=submit]'),'/api/post/report',sendJson({reason:$('reportReason').value}),()=>{
+$('reportForm').reset();
+$('reportForm').hidden=true;
+$('postsMsg').textContent='وصل بلاغك، شكراً لك ✓';
+$('posts').scrollTop=0;
+});
+});
+$('commentForm').addEventListener('submit',e=>{
+e.preventDefault();
+postAction(e.target.querySelector('button'),'/api/post/comments',sendJson({text:$('commentText').value}),(d,p)=>{
+p.comment_list=d.comment_list;
+p.comments++;
+$('commentForm').reset();
+showComments();
+});
+});
+
+/* تشغيل الأعمال: المكان الوحيد الذي يعمل فيه كود من المساعد أو من الناس.
+لا تضف أي صلاحية إلى sandbox، خصوصاً allow-same-origin: بدونها لا يصل العمل للحساب ولا لـ localStorage.
+وسياسة CSP تمنعه أيضاً من الاتصال بأي موقع أو تحميل أي شيء خارجي. */
+const WORK_HEAD='<!DOCTYPE html><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; form-action \'none\'; base-uri \'none\'"><meta name="viewport" content="width=device-width, initial-scale=1">';
+const SVG_STYLE='<style>html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#fff}svg{width:100%;height:100%}</style>';
+
+function frameDoc(work){
+return WORK_HEAD+(work.type==='svg'?SVG_STYLE+work.content.replace(/^<\?xml[^>]*>/,''):work.content);
+}
+
+function openPlayer(work){
+const frame=document.createElement('iframe');
+frame.setAttribute('sandbox','allow-scripts');
+frame.referrerPolicy='no-referrer';
+frame.title='العمل';
+frame.srcdoc=frameDoc(work);
+frame.onload=()=>frame.focus();
+$('playerTitle').textContent=work.title||TYPES[work.type];
+$('stage').replaceChildren(frame);
+$('player').hidden=false;
+}
+
+function closePlayer(){
+$('player').hidden=true;
+$('stage').replaceChildren();
+}
+
+function openPublish(work){
+if(new Blob([work.content]).size>WORK_MAX){alert('حجم العمل أكبر من 200KB وما ينفع للنشر.');return;}
+const source=cur().source;
+pending={type:work.type,content:work.content,remix_of:source?source.id:null};
+$('publishForm').reset();
+$('publishMsg').textContent='';
+const shot=el('div','media');
+shot.appendChild(preview(async()=>work));
+$('publishMedia').replaceChildren(shot);
+$('publish').hidden=false;
+$('publish').scrollTop=0;
+}
+
+function closePublish(){
+pending=null;
+$('publish').hidden=true;
+}
+
+$('publishForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const btn=$('publishSubmit');
+if(btn.disabled||!pending)return;
+const work=pending;
+btn.disabled=true;
+$('publishMsg').textContent='جاري النشر...';
+try{
+const d=await profileApi('/api/posts',sendJson({...work,title:$('workTitle').value,description:$('workDesc').value,visibility:$('publishForm').elements.visibility.value}));
+if(pending===work){justPublished=d.id;location.hash='#post/'+d.id;}
+}catch(err){
+if(pending===work)$('publishMsg').textContent=err.message;
+}
+btn.disabled=false;
+});
+
+// يفتح محادثة جديدة مرفقاً بها العمل، ويطلب من المساعد تطويره
+function remix(p){
+if(!user){askLogin('سجّل دخولك أولاً');return;}
+const stop=msg=>{$('postsMsg').textContent=msg;$('posts').scrollTop=0;};
+if(busy)return stop('انتظر حتى يكتمل رد المساعد الحالي.');
+// السيرفر يرفض المحادثة الأكبر من 200 ألف حرف، فنترك مساحة لبقية الرسائل
+if(JSON.stringify(p.content).length>150000)return stop('هذا العمل كبير وما يكدر المساعد يعدّل عليه.');
+const old=state;
+const c=newChatObj();
+c.source={id:p.id,title:p.title,type:p.type,content:p.content};
+state={chats:[...state.chats.filter(x=>x.messages.length),c],current:c.id};
+try{
+save();
+}catch(e){
+state=old;
+return stop('ذاكرة المحادثات بجهازك ممتلئة. احذف محادثات قديمة وحاول مرة ثانية.');
+}
+closeProfile();
+input.value='طوّر هذا العمل وأضف له تحسينات';
+sendMessage();
+}
+
+/* ---------- اكتشاف الأعمال بالردود ---------- */
+
+// يرجع {works:[{type,content}],cut} حيث cut يعني أن الكود انقطع قبل نهايته
+function findWorks(text){
+const lines=text.replace(/\r/g,'').split('\n');
+const works=[],docs=[];
+let cut=false;
+for(let i=0;i<lines.length;i++){
+const open=lines[i].match(/^\s*```\s*([\w+#-]*)/);
+if(!open)continue;
+const isDoc=/^(md|markdown)$/i.test(open[1]);
+const body=[];
+let depth=1;
+for(i++;i<lines.length;i++){
+const fence=lines[i].match(/^\s*```\s*(\S*)/);
+// مستند Markdown ممكن يحتوي كتل كود بداخله
+if(fence&&!(isDoc&&fence[1]&&++depth)&&--depth===0)break;
+body.push(lines[i]);
+}
+const code=body.join('\n').trim();
+if(isDoc){
+if(depth===0&&code)docs.push({type:'markdown',content:code});
+continue;
+}
+const work=codeWork(code);
+if(work)works.push(work);
+else if(depth&&/^\s*(<!doctype html|<html|<\?xml|<svg)/i.test(code))cut=true;
+}
+if(!works.length&&!cut&&!text.includes('```')){
+const work=codeWork(text);
+if(work)works.push(work);
+}
+if(works.length||cut)return {works,cut};
+if(docs.length)return {works:docs,cut};
+// رد مكتوب كمستند: عنوانان على الأقل
+if((text.match(/^#{1,6}\s+\S/gm)||[]).length>=2)return {works:[{type:'markdown',content:text.trim()}],cut};
+return {works,cut};
+}
+
+function codeWork(code){
+let m=code.match(/(?:<!doctype html|<html[\s>])[\s\S]*<\/html>/i);
+if(m)return {type:'html',content:m[0]};
+if(/<(?:!doctype html|html[\s>])/i.test(code))return null;
+m=code.match(/^(?:<\?xml[^>]*>|<!--[\s\S]*?-->|<!doctype svg[^>]*>|\s)*(<svg[\s>][\s\S]*<\/svg>)/i);
+return m?{type:'svg',content:m[1]}:null;
+}
+
+function addWorkButtons(div,text){
+const {works,cut}=findWorks(text);
+works.forEach(w=>{
+const box=el('div','work');
+const info=el('div','workinfo');
+info.append(icon(w.type),TYPES[w.type]);
+const row=el('div','works');
+if(w.type!=='markdown'){
+const run=el('button','run','تشغيل');
+run.prepend(icon('play'));
+run.onclick=()=>openPlayer(w);
+row.appendChild(run);
+}
+const pub=el('button','','نشر');
+pub.prepend(icon('up'));
+pub.onclick=()=>openPublish(w);
+row.appendChild(pub);
+if(w.type!=='markdown')box.appendChild(preview(async()=>w));
+box.append(info,row);
+div.appendChild(box);
+});
+if(cut){
+const row=el('div','works');
+row.appendChild(el('small','','انقطع الكود قبل أن يكتمل، فما ينفع للتشغيل أو النشر. اطلب نسخة أبسط وأقصر.'));
+div.appendChild(row);
+}
+}
 
 /* ---------- المحادثات ---------- */
 
@@ -488,6 +1301,7 @@ const b=document.createElement('button');
 b.className='copyall';
 b.textContent='نسخ الرد';
 div.appendChild(b);
+addWorkButtons(div,text);
 }
 }else{
 div.textContent=text;
@@ -537,7 +1351,8 @@ t.className='t';
 t.textContent=c.title;
 const d=document.createElement('button');
 d.className='del';
-d.textContent='🗑';
+d.appendChild(icon('trash'));
+d.setAttribute('aria-label','حذف المحادثة');
 d.onclick=e=>{e.stopPropagation();deleteChat(c.id);};
 item.onclick=()=>switchChat(c.id);
 item.append(t,d);
@@ -549,7 +1364,10 @@ function render(){
 const c=cur();
 messages.innerHTML='';
 welcome.style.display=(c.messages.length||busy)?'none':'block';
-c.messages.forEach(m=>addBubble(m.role==='user'?'user':'ai',m.text,true));
+c.messages.forEach((m,i)=>{
+const div=addBubble(m.role==='user'?'user':'ai',m.text,true);
+if(i===0&&c.source)div.appendChild(el('small','source','العمل المرفق: '+c.source.title));
+});
 if(errorText)addBubble(/^[\u0600-\u06FF]/.test(errorText)?'err ar':'err','⚠️ '+errorText);
 messages.scrollTop=messages.scrollHeight;
 renderList();
@@ -559,9 +1377,11 @@ async function streamGemini(c,onText){
 let h=c.messages.slice(-12);
 while(h.length&&h[0].role!=='user')h.shift();
 const stamp='[تاريخ اليوم الآن: '+new Date().toLocaleString('ar-IQ',{dateStyle:'full',timeStyle:'short'})+']\n';
+// العمل المرفق (من زر "عدّل عليه") يُرسل مع أول رسالة بالمحادثة
+const source=m=>c.source&&m===c.messages[0]?'\n\nالعمل ('+c.source.title+'):\n````'+c.source.type+'\n'+c.source.content+'\n````':'';
 const body=JSON.stringify({
 systemInstruction:{parts:[{text:SYSTEM}]},
-contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text}]})),
+contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text+source(m)}]})),
 generationConfig:{maxOutputTokens:1024}
 });
 
@@ -655,6 +1475,11 @@ render();
 }
 }
 
+$('ideas').addEventListener('click',e=>{
+const b=e.target.closest('button');
+if(b){input.value=b.dataset.ask;input.focus();}
+});
+
 input.addEventListener('keydown',e=>{
 if(e.key==='Enter'&&!e.shiftKey){
 e.preventDefault();
@@ -664,7 +1489,9 @@ sendMessage();
 
 document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
-if(!$('profile').hidden)closeProfile();
+if(!$('player').hidden)closePlayer();
+else if(!$('publish').hidden)closePublish();
+else if(!$('profile').hidden||!$('posts').hidden)closeProfile();
 else toggleDrawer(false);
 });
 
