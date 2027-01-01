@@ -1,7 +1,7 @@
 const MODELS=['gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash'];
 const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
 
-const DAILY_LIMIT=10;
+const FREE_DAILY_LIMIT=50; // عدد الرسائل اليومية للحساب المجاني
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
@@ -70,7 +70,7 @@ const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?
 return r?r.count:0;
 },
 // يحجز رسالة بعملية واحدة، ويرجع null إذا خلص الحد اليومي
-takeMessage:(env,id,day,limit=DAILY_LIMIT)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,limit).first(),
+takeMessage:(env,id,day,limit=FREE_DAILY_LIMIT)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,limit).first(),
 returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run(),
 // ينشئ البروفايل إذا ما كان موجوداً، ينفّذ التعديل (إن وجد)، ويرجع البروفايل
 profile:async(env,id,change)=>{
@@ -191,7 +191,7 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),remaining:Math.max(0,FREE_DAILY_LIMIT-used),limit:FREE_DAILY_LIMIT,profile},200,headers);
 }
 
 async function register(request,env){
@@ -766,7 +766,7 @@ if(body.length>200000)return fail(413,'Request too large');
 
 const day=today();
 const usage=await db.takeMessage(env,user.id,day);
-if(!usage)return fail(429,'خلصت رسائلك المجانية لليوم ('+DAILY_LIMIT+' رسائل). ارجع باچر وتتجدد.','DAILY_LIMIT',{'x-remaining':'0'});
+if(!usage)return fail(429,'خلصت رسائلك المجانية لليوم ('+FREE_DAILY_LIMIT+' رسالة). ارجع باچر وتتجدد.','DAILY_LIMIT',{'x-remaining':'0'});
 
 let res;
 try{
@@ -778,7 +778,7 @@ res=fail(502,'ما كدرت أتصل بالذكاء الاصطناعي، حاو�
 // الرسالة الفاشلة ما تنحسب على المستخدم
 if(!res.ok)await db.returnMessage(env,user.id,day);
 else{
-res.headers.set('x-remaining',String(Math.max(0,DAILY_LIMIT-usage.count)));
+res.headers.set('x-remaining',String(Math.max(0,FREE_DAILY_LIMIT-usage.count)));
 const level=await awardXp(env,user.id);
 if(level)res.headers.set('x-level',String(level));
 }
