@@ -169,6 +169,19 @@
 <div id="friendLists"></div>
 </section>
 
+<section id="dm" class="page full" aria-label="محادثة مع صديق" hidden>
+<div class="phead">
+<button id="dmBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<a id="dmWho" class="author"></a>
+</div>
+<div id="dmMsg" class="pagemsg" role="status"></div>
+<div id="dmList" role="log" aria-label="الرسائل"></div>
+<form id="dmForm" class="sendbar">
+<textarea id="dmText" dir="auto" rows="1" maxlength="1000" placeholder="اكتب رسالة..." aria-label="اكتب رسالة" required></textarea>
+<button class="sendbtn" type="submit" aria-label="إرسال الرسالة"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+</form>
+</section>
+
 <section id="posts" class="page" aria-labelledby="postsTitle" hidden>
 <div class="phead">
 <button id="postBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>

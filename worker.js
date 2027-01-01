@@ -13,6 +13,9 @@ const COVER_HEIGHT=400;
 const COVER_MAX=200*1024;
 const FRIEND_REQUESTS_PER_DAY=20;
 const MAX_FRIENDS=500;
+const MESSAGES_PER_DAY=500;
+const MESSAGE_MAX=1000;
+const MESSAGES_PAGE=50;
 const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
@@ -188,11 +191,7 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-let requests=0;
-try{
-requests=await friendsDb.incoming(env,user.id);
-}catch(e){console.error(e);}
-return json({username:user.username,requests,remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),remaining:Math.max(0,DAILY_LIMIT-used),limit:DAILY_LIMIT,profile},200,headers);
 }
 
 async function register(request,env){
@@ -621,7 +620,11 @@ async function getFriends(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'سجّل دخولك أولاً');
 const [friends,incoming,outgoing]=await friendsDb.lists(env,user.id);
-return json({friends:friends.map(personView),incoming:incoming.map(personView),outgoing:outgoing.map(personView)},200);
+const threads=new Map();
+try{
+for(const t of await messagesDb.threads(env,user.id))threads.set(t.public_id,{text:t.text,created_at:t.created_at,mine:!!t.mine,unread:t.unread});
+}catch(e){console.error(e);}
+return json({friends:friends.map(p=>({...personView(p),last:threads.get(p.public_id)||null})),incoming:incoming.map(personView),outgoing:outgoing.map(personView)},200);
 }
 
 async function friendStatus(request,env){
@@ -666,6 +669,91 @@ if(d.action==='add'&&state==='incoming')return fail(409,'هذا المستخدم
 if(d.action==='accept'&&state==='incoming')return fail(409,full?'وصلت الحد الأقصى للأصدقاء ('+MAX_FRIENDS+')':'هذا المستخدم وصل الحد الأقصى للأصدقاء','FRIENDS_FULL');
 return fail(409,'تغيّرت حالة الصداقة، راجع الحالة الجديدة');
 }
+
+/* ---------- الرسائل بين الأصدقاء ----------
+جدول messages: التفاصيل في migrations/0005_messages.sql
+القراءة والإرسال للأصدقاء المقبولين فقط. إلغاء الصداقة يخفي المحادثة عن الطرفين */
+
+// ?1 = المستخدم الحالي، ?2 = الطرف الآخر
+const TALK='min(m.sender_id,m.receiver_id)=min(?1,?2) AND max(m.sender_id,m.receiver_id)=max(?1,?2)';
+
+const messagesDb={
+threads:async(env,me)=>(await env.DB.prepare(`SELECT p.public_id,m.text,m.created_at,m.sender_id=?1 AS mine,
+(SELECT COUNT(*) FROM messages u WHERE u.receiver_id=?1 AND u.sender_id=p.user_id AND u.read_at IS NULL) AS unread
+FROM friendships f JOIN profiles p ON p.user_id=CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END
+JOIN messages m ON m.id=(SELECT x.id FROM messages x WHERE min(x.sender_id,x.receiver_id)=min(?1,p.user_id) AND max(x.sender_id,x.receiver_id)=max(?1,p.user_id) ORDER BY x.id DESC LIMIT 1)
+WHERE f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1)`).bind(me).all()).results,
+// عدد الأصدقاء الذين عندهم رسائل غير مقروءة
+unread:async(env,me)=>(await env.DB.prepare(`SELECT COUNT(DISTINCT m.sender_id) AS n FROM messages m WHERE m.receiver_id=?1 AND m.read_at IS NULL AND EXISTS(
+SELECT 1 FROM friendships f WHERE f.status='accepted' AND ((f.requester_id=?1 AND f.addressee_id=m.sender_id) OR (f.requester_id=m.sender_id AND f.addressee_id=?1)))`).bind(me).first()).n,
+after:async(env,me,other,id)=>(await env.DB.prepare('SELECT m.id,m.text,m.created_at,m.sender_id=?1 AS mine FROM messages m WHERE '+TALK+' AND m.id>?3 ORDER BY m.id LIMIT ?4').bind(me,other,id,MESSAGES_PAGE).all()).results,
+before:async(env,me,other,id)=>(await env.DB.prepare('SELECT m.id,m.text,m.created_at,m.sender_id=?1 AS mine FROM messages m WHERE '+TALK+' AND m.id<?3 ORDER BY m.id DESC LIMIT ?4').bind(me,other,id,MESSAGES_PAGE+1).all()).results,
+read:(env,me,other,upTo)=>env.DB.prepare('UPDATE messages SET read_at=?4 WHERE receiver_id=?1 AND sender_id=?2 AND read_at IS NULL AND id<=?3').bind(me,other,upTo,Date.now()).run(),
+// رقم آخر رسالة مني شافها الطرف الآخر
+seen:async(env,me,other)=>{
+const r=await env.DB.prepare('SELECT m.id FROM messages m WHERE '+TALK+' AND m.sender_id=?1 AND m.read_at IS NOT NULL ORDER BY m.id DESC LIMIT 1').bind(me,other).first();
+return r?r.id:0;
+},
+send:(env,me,other,text)=>env.DB.prepare('INSERT INTO messages (sender_id,receiver_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(me,other,text,Date.now()).run()
+};
+
+// رقم الشارة على خانة الأصدقاء: طلبات الصداقة + المحادثات غير المقروءة
+async function newsCount(env,userId){
+let n=0;
+for(const count of [friendsDb.incoming,messagesDb.unread]){
+try{n+=await count(env,userId);}catch(e){console.error(e);}
+}
+return n;
+}
+
+async function getNews(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+return json({news:await newsCount(env,user.id)},200);
+}
+
+// لكل عمليات الرسائل: دخول + صداقة مقبولة
+function withFriend(work){
+return async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'سجّل دخولك أولاً');
+const id=publicIdFrom(request);
+const other=id&&await friendsDb.userId(env,id);
+if(!other||(await friendsDb.relation(env,user.id,other)).state!=='friends')return fail(403,'الرسائل متاحة بين الأصدقاء فقط','NOT_FRIENDS');
+return work(request,env,user.id,other);
+};
+}
+
+const getMessages=withFriend(async(request,env,me,other)=>{
+const q=new URL(request.url).searchParams;
+const number=name=>/^\d{1,15}$/.test(q.get(name)||'')?Number(q.get(name)):null;
+const after=number('after');
+let rows,more=false;
+if(after!==null)rows=await messagesDb.after(env,me,other,after);
+else{
+const found=await messagesDb.before(env,me,other,number('before')||Number.MAX_SAFE_INTEGER);
+more=found.length>MESSAGES_PAGE;
+rows=found.slice(0,MESSAGES_PAGE).reverse();
+}
+if(rows.some(m=>!m.mine))await messagesDb.read(env,me,other,rows[rows.length-1].id);
+return json({messages:rows.map(m=>({...m,mine:!!m.mine})),more,seen:await messagesDb.seen(env,me,other)},200);
+});
+
+const sendMessageTo=withFriend(async(request,env,me,other)=>{
+const d=await readJson(request,10000);
+if(!d||typeof d.text!=='string')return fail(400,'البيانات غير صحيحة');
+const text=cleanText(d.text).replace(/\n{4,}/g,'\n\n\n').trim();
+if(!text||[...text].length>MESSAGE_MAX)return fail(400,'الرسالة لازم تكون من 1 إلى '+MESSAGE_MAX+' حرف');
+const day='messages:'+today();
+if(!await db.takeMessage(env,me,day,MESSAGES_PER_DAY))return fail(429,'وصلت حد الرسائل لليوم ('+MESSAGES_PER_DAY+'). ارجع باچر.','MESSAGE_LIMIT');
+try{
+await messagesDb.send(env,me,other,text);
+}catch(e){
+await db.returnMessage(env,me,day);
+throw e;
+}
+return json({ok:true},201);
+});
 
 /* ---------- المحادثة ---------- */
 
@@ -729,6 +817,8 @@ const ROUTES={
 '/api/avatar':{GET:getAvatar},
 '/api/cover':{GET:getCover},
 '/api/friends':{GET:getFriends,POST:changeFriend},
+'/api/friends/news':{GET:getNews},
+'/api/messages':{GET:getMessages,POST:sendMessageTo},
 '/api/friends/status':{GET:friendStatus},
 '/api/users/search':{GET:searchUsers},
 '/api/posts':{GET:listPosts,POST:createPost},

@@ -43,7 +43,7 @@ toggleDrawer(false);
 function askLogin(msg){
 showAuth(msg);
 closePublish();
-$('profile').hidden=$('posts').hidden=$('friends').hidden=true;
+$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -66,7 +66,7 @@ save();
 render();
 }
 setProfile(account.profile);
-setRequests(account.requests);
+setNews(account.news);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 }
@@ -283,7 +283,7 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #friends = الأصدقاء، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
+// #profile = ملفي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
@@ -292,17 +292,20 @@ closePlayer();
 closePublish();
 openPosts(ticket);
 const friends=location.hash==='#friends';
-const tab=own?'profile':friends?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
+const dm=location.hash.match(/^#chat\/([0-9a-f]{16})$/);
+const tab=own?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
 document.querySelectorAll('#tabs a').forEach(a=>{
 if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
 else a.removeAttribute('aria-current');
 });
 $('profileBack').hidden=own;
 $('friends').hidden=!friends;
-if(friends){
-if(!user){$('friends').hidden=true;showAuth();return;}
+$('dm').hidden=!dm;
+if(friends||dm){
+if(!user){$('friends').hidden=$('dm').hidden=true;showAuth();return;}
 toggleDrawer(false);
-loadFriends();
+if(dm)openDm(dm[1],ticket);
+else loadFriends();
 }
 $('profile').hidden=!own&&!other;
 if(!own&&!other)return;
@@ -463,7 +466,8 @@ window.addEventListener('hashchange',openFromLink);
 let friendsRequest=0;
 let searchRequest=0;
 
-function setRequests(n){
+// طلبات الصداقة + المحادثات غير المقروءة
+function setNews(n){
 $('friendBadge').textContent=n>99?'99+':n||'';
 $('friendBadge').hidden=!n;
 }
@@ -472,7 +476,8 @@ $('friendBadge').hidden=!n;
 function clearFriends(){
 friendsRequest++;
 searchRequest++;
-setRequests(0);
+setNews(0);
+clearDm();
 $('searchForm').reset();
 $('searchSubmit').disabled=false;
 $('searchResults').replaceChildren();
@@ -517,6 +522,29 @@ box.append(el('h2','',title+' ('+people.length+')'),list);
 return box;
 }
 
+// الصديق ومحادثته في سطر واحد
+function threadRow(p){
+const a=el('a','thread');
+a.href='#chat/'+p.public_id;
+const pic=el('span','avatar');
+drawAvatar(pic,p);
+const who=el('span','who');
+const name=el('b','',p.display_name||NO_NAME);
+name.dir='auto';
+const text=el('span','lastline',p.last?(p.last.mine?'أنت: ':'')+p.last.text:'ابدأ المحادثة');
+who.append(name,text);
+const side=el('span','side');
+if(p.last)side.appendChild(el('small','',since(p.last.created_at)));
+if(p.last&&p.last.unread){
+a.classList.add('unread');
+const n=el('span','count',p.last.unread>99?'99+':p.last.unread);
+n.setAttribute('aria-label',p.last.unread+' رسائل جديدة');
+side.appendChild(n);
+}
+a.append(pic,who,side);
+return a;
+}
+
 async function loadFriends(message){
 const ticket=++friendsRequest;
 const box=$('friendLists');
@@ -525,10 +553,12 @@ $('friendsMsg').textContent=message||'';
 try{
 const d=await profileApi('/api/friends');
 if(ticket!==friendsRequest)return;
-setRequests(d.incoming.length);
+setNews(d.incoming.length+d.friends.filter(p=>p.last&&p.last.unread).length);
+// صاحب أحدث رسالة أولاً
+d.friends.sort((a,b)=>(b.last?b.last.created_at:0)-(a.last?a.last.created_at:0));
 const parts=[];
 if(d.incoming.length)parts.push(friendSection('وصلك طلب صداقة',d.incoming,p=>personRow(p,[['قبول','accept','yes'],['رفض','reject']])));
-if(d.friends.length)parts.push(friendSection('أصدقائي',d.friends,p=>personLink(p,'pal'),'pals'));
+if(d.friends.length)parts.push(friendSection('أصدقائي',d.friends,threadRow));
 if(d.outgoing.length)parts.push(friendSection('بانتظار الرد',d.outgoing,p=>personRow(p,[['إلغاء','cancel']])));
 if(!d.friends.length){
 const e=el('div','empty');
@@ -589,7 +619,7 @@ const FRIEND_BUTTONS={
 none:[['إضافة صديق','add']],
 outgoing:[null,['إلغاء طلب الصداقة','cancel']],
 incoming:[['قبول الصداقة','accept'],['رفض','reject']],
-friends:[null,['إلغاء الصداقة','remove']]
+friends:[['مراسلة','chat'],['إلغاء الصداقة','remove']]
 };
 
 function drawFriendButton(p,state,ticket){
@@ -619,7 +649,8 @@ if(ticket===profileRequest)drawFriendButton(p,state,ticket);
 
 async function changeFromProfile(p,action,ticket){
 if(!user){askLogin('سجّل دخولك حتى تضيف أصدقاء');return;}
-if(action==='remove'&&!confirm('تلغي الصداقة؟ ما راح يشوف أحدكما منشورات "أصدقاء فقط" للآخر.'))return;
+if(action==='chat'){location.hash='#chat/'+p.public_id;return;}
+if(action==='remove'&&!confirm('تلغي الصداقة؟ ما راح يشوف أحدكما منشورات "أصدقاء فقط" للآخر، وتختفي المحادثة بينكما.'))return;
 $('friendMain').disabled=$('friendOther').disabled=true;
 $('profileMsg').textContent='';
 try{
@@ -632,6 +663,177 @@ $('profileMsg').textContent=e.message;
 await loadFriendButton(p,ticket).catch(()=>{$('friendMain').disabled=$('friendOther').disabled=false;});
 }
 }
+
+/* ---------- الرسائل بين الأصدقاء ---------- */
+
+let dm=null; // المحادثة المفتوحة
+
+function clearDm(){
+if(dm)clearTimeout(dm.timer);
+dm=null;
+$('dmList').replaceChildren();
+$('dmWho').replaceChildren();
+$('dmMsg').textContent='';
+$('dmForm').reset();
+$('dmForm').hidden=true;
+}
+
+async function openDm(id,ticket){
+clearDm();
+const talk=dm={id,ticket,list:[],more:false,seen:0,active:Date.now(),timer:0,loading:null};
+$('dmMsg').textContent='جاري التحميل...';
+try{
+const [p,d]=await Promise.all([profileApi('/api/public-profile?id='+id),profileApi('/api/messages?id='+id)]);
+if(!dmOpen(talk))return;
+p.public_id=id;
+$('dmWho').replaceChildren(...personLink(p).childNodes);
+$('dmWho').href='#u/'+id;
+Object.assign(talk,{list:d.messages,more:d.more,seen:d.seen});
+$('dmMsg').textContent='';
+$('dmForm').hidden=false;
+drawDm(true);
+refreshNews();
+pollDm(talk);
+}catch(e){
+if(dmOpen(talk))$('dmMsg').textContent=e.message;
+}
+}
+
+function dmOpen(talk){return dm===talk&&talk.ticket===profileRequest;}
+
+function drawDm(bottom){
+const box=$('dmList'),page=$('dm');
+const fromEnd=page.scrollHeight-page.scrollTop;
+const nearEnd=fromEnd-page.clientHeight<120;
+const parts=[];
+if(dm.more){
+const b=el('button','secondary','رسائل أقدم');
+b.onclick=()=>olderDm(b);
+parts.push(b);
+}
+if(!dm.list.length)parts.push(el('p','pagemsg','لا توجد رسائل بعد. اكتب أول رسالة.'));
+let day='';
+dm.list.forEach((m,i)=>{
+const d=new Date(m.created_at);
+const thisDay=d.toLocaleDateString('ar-IQ-u-nu-latn',{weekday:'long',day:'numeric',month:'long'});
+if(thisDay!==day){day=thisDay;parts.push(el('div','day',day));}
+const next=dm.list[i+1];
+const b=el('div','dmline '+(m.mine?'mine':'theirs')+(next&&next.mine===m.mine?'':' last'));
+const text=el('p','',m.text);
+text.dir='auto';
+b.append(text,el('small','',d.toLocaleTimeString('ar-IQ-u-nu-latn',{hour:'numeric',minute:'2-digit'})+(m.mine&&!dm.list.slice(i+1).some(x=>x.mine)&&m.id<=dm.seen?' · شافها':'')));
+parts.push(b);
+});
+box.replaceChildren(...parts);
+page.scrollTop=bottom||nearEnd?page.scrollHeight:page.scrollHeight-fromEnd;
+}
+
+async function olderDm(button){
+const talk=dm;
+button.disabled=true;
+try{
+const d=await profileApi('/api/messages?id='+talk.id+'&before='+talk.list[0].id);
+if(!dmOpen(talk))return;
+const page=$('dm');
+const fromEnd=page.scrollHeight-page.scrollTop;
+talk.list=[...d.messages,...talk.list];
+talk.more=d.more;
+drawDm();
+page.scrollTop=page.scrollHeight-fromEnd;
+}catch(e){
+button.disabled=false;
+if(dmOpen(talk))button.textContent=e.message+' اضغط للمحاولة.';
+}
+}
+
+// يجلب الجديد. طلب واحد فقط بنفس الوقت حتى لا تتكرر أو تضيع رسالة
+function fetchDm(talk){
+if(!talk.loading)talk.loading=(async()=>{
+const last=talk.list.length?talk.list[talk.list.length-1].id:0;
+const d=await profileApi('/api/messages?id='+talk.id+'&after='+last);
+if(!dmOpen(talk))return;
+if(d.messages.length||d.seen!==talk.seen){
+if(d.messages.length)talk.active=Date.now();
+talk.list.push(...d.messages);
+talk.seen=d.seen;
+drawDm();
+}
+})().finally(()=>{talk.loading=null;});
+return talk.loading;
+}
+
+// كل 4 ثواني، وكل 15 ثانية إذا هدأت المحادثة دقيقتين، ويتوقف إذا التطبيق بالخلفية
+function pollDm(talk){
+clearTimeout(talk.timer);
+talk.timer=setTimeout(async()=>{
+if(!dmOpen(talk))return;
+if(!document.hidden){
+try{
+await fetchDm(talk);
+if(dmOpen(talk))$('dmMsg').textContent='';
+}catch(e){
+if(!dmOpen(talk))return;
+$('dmMsg').textContent=e.message;
+if(e.status===403){$('dmForm').hidden=true;return;}
+}
+}
+if(dmOpen(talk))pollDm(talk);
+},Date.now()-talk.active>120000?15000:4000);
+}
+
+$('dmForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const talk=dm,btn=e.target.querySelector('button');
+const text=$('dmText').value.trim();
+if(!talk||!text||btn.disabled)return;
+btn.disabled=true;
+$('dmMsg').textContent='';
+try{
+await profileApi('/api/messages?id='+talk.id,sendJson({text}));
+if(dmOpen(talk)){
+$('dmText').value='';
+talk.active=Date.now();
+if(talk.loading)await talk.loading.catch(()=>{});
+await fetchDm(talk);
+if(dmOpen(talk)){$('dm').scrollTop=$('dm').scrollHeight;pollDm(talk);}
+}
+}catch(err){
+if(dmOpen(talk))$('dmMsg').textContent=err.message;
+}
+btn.disabled=false;
+});
+
+$('dmText').addEventListener('keydown',e=>{
+if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){
+e.preventDefault();
+$('dmForm').requestSubmit();
+}
+});
+
+$('dmBack').onclick=()=>{location.hash='#friends';};
+
+async function refreshNews(){
+if(!user||document.hidden||!$('auth').hidden)return;
+try{
+const r=await fetch('/api/friends/news');
+if(r.ok)setNews((await r.json()).news);
+}catch(e){}
+}
+
+setInterval(()=>{
+refreshNews();
+if(!$('friends').hidden&&!document.hidden&&user)loadFriends();
+},60000);
+
+document.addEventListener('visibilitychange',()=>{
+if(document.hidden)return;
+refreshNews();
+if(dm&&dmOpen(dm)&&!$('dmForm').hidden){
+dm.active=Date.now();
+fetchDm(dm).catch(()=>{});
+pollDm(dm);
+}
+});
 
 /* ---------- المنشورات ---------- */
 
@@ -1680,7 +1882,7 @@ document.addEventListener('keydown',e=>{
 if(e.key!=='Escape')return;
 if(!$('player').hidden)closePlayer();
 else if(!$('publish').hidden)closePublish();
-else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden)closeProfile();
+else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden)closeProfile();
 else toggleDrawer(false);
 });
 
