@@ -115,7 +115,7 @@ footer{flex:none;width:100%;max-width:760px;margin:auto;padding:6px 12px 10px}
 .page.full,.page.top,body:has(#auth:not([hidden])) .page{bottom:0}
 .top{z-index:120}
 .page>*{max-width:500px;margin-inline:auto}
-.phead{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:4px;height:60px;padding:0 8px;background:var(--bg)}
+.phead{flex:none;position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:4px;height:60px;padding:0 8px;background:var(--bg)}
 .phead h1{flex:1;min-width:0;margin:0;padding:0 8px;font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .iconbtn:not([hidden])+h1{font-size:18px;padding:0}
 .guest{display:none;color:var(--brand);font-weight:600;padding:10px}
