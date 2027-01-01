@@ -12,6 +12,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Enkidu">
+<script src="i18n.js"></script>
 <script src="theme.js"></script>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -48,7 +49,7 @@
 <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.300l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.700l1-1"/></symbol>
 </svg>
 <header>
-<button class="menu" onclick="toggleDrawer(true)" aria-label="القائمة"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
+<button class="menu" onclick="toggleDrawer(true)" data-i18n-attr="aria-label=drawer.open"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
 <strong>Enkidu</strong>
 <div id="quota" hidden></div>
 </header>
@@ -56,33 +57,33 @@
 <div id="overlay" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
 <div class="dhead">
-<span>المحادثات</span>
-<button class="iconbtn" onclick="toggleDrawer(false)" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<span data-i18n="drawer.title"></span>
+<button class="iconbtn" onclick="toggleDrawer(false)" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
 </div>
 <div id="chatList"></div>
 <div class="dfoot">
-<button class="newchat" onclick="newChat()"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>محادثة جديدة</button>
+<button class="newchat" onclick="newChat()"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="drawer.newChat"></span></button>
 <div class="account">
 <a id="openProfile" href="#profile">
 <span id="accountAvatar" class="avatar"></span>
 <span class="who">
 <span class="nameline"><span id="accountName" dir="auto"></span><span id="accountLevel" class="level" hidden></span></span>
-<small>ملفي</small>
+<small data-i18n="nav.profile"></small>
 </span>
 </a>
-<button id="logout" onclick="logout()">تسجيل خروج</button>
+<button id="logout" onclick="logout()" data-i18n="drawer.logout"></button>
 </div>
 </div>
 </aside>
 
 <main>
 <div id="welcome">
-<h1>شنو نسوي اليوم؟</h1>
-<p>اسأل أي سؤال، أو اصنع لعبة أو رسماً وانشره للناس.</p>
+<h1 data-i18n="chat.welcome"></h1>
+<p data-i18n="chat.intro"></p>
 <div id="ideas">
-<button data-ask="اصنع لي لعبة بسيطة ألعبها باللمس"><svg class="i" aria-hidden="true"><use href="#i-html"/></svg>اصنع لعبة صغيرة</button>
-<button data-ask="ارسم لي منظر غروب فوق نهر دجلة"><svg class="i" aria-hidden="true"><use href="#i-svg"/></svg>ارسم منظر غروب</button>
-<button data-ask="اكتب لي خطة دراسة لأسبوع كمستند مرتب بعناوين"><svg class="i" aria-hidden="true"><use href="#i-markdown"/></svg>خطة دراسة لأسبوع</button>
+<button data-i18n-attr="data-ask=chat.ideaGameAsk"><svg class="i" aria-hidden="true"><use href="#i-html"/></svg><span data-i18n="chat.ideaGame"></span></button>
+<button data-i18n-attr="data-ask=chat.ideaDrawingAsk"><svg class="i" aria-hidden="true"><use href="#i-svg"/></svg><span data-i18n="chat.ideaDrawing"></span></button>
+<button data-i18n-attr="data-ask=chat.ideaPlanAsk"><svg class="i" aria-hidden="true"><use href="#i-markdown"/></svg><span data-i18n="chat.ideaPlan"></span></button>
 </div>
 </div>
 <div id="messages"></div>
@@ -90,24 +91,24 @@
 
 <footer>
 <div class="composer">
-<textarea id="input" rows="1" placeholder="اكتب رسالتك هنا..."></textarea>
-<button id="send" onclick="sendMessage()" aria-label="إرسال"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+<textarea id="input" rows="1" data-i18n-attr="placeholder=chat.placeholder"></textarea>
+<button id="send" onclick="sendMessage()" data-i18n-attr="aria-label=chat.send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </div>
 </footer>
 
-<nav id="tabs" aria-label="التنقل">
-<a href="#" data-tab="chat"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>المحادثة</a>
-<a href="#posts" data-tab="posts"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg>المنشورات</a>
-<a href="#friends" data-tab="friends"><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg>الأصدقاء<span id="friendBadge" hidden></span></a>
-<a href="#profile" data-tab="profile"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>ملفي</a>
+<nav id="tabs" data-i18n-attr="aria-label=nav.label">
+<a href="#" data-tab="chat"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg><span data-i18n="nav.chat"></span></a>
+<a href="#posts" data-tab="posts"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="nav.posts"></span></a>
+<a href="#friends" data-tab="friends"><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span data-i18n="nav.friends"></span><span id="friendBadge" hidden></span></a>
+<a href="#profile" data-tab="profile"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span data-i18n="nav.profile"></span></a>
 </nav>
 
 <div id="auth" hidden>
 <form id="authForm">
 <h2>Enkidu AI</h2>
 <p id="authTitle"></p>
-<input id="authUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" placeholder="اسم المستخدم" aria-label="اسم المستخدم" required>
-<input id="authPass" type="password" maxlength="128" placeholder="كلمة السر" aria-label="كلمة السر" required>
+<input id="authUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required data-i18n-attr="placeholder=auth.username;aria-label=auth.username">
+<input id="authPass" type="password" maxlength="128" required data-i18n-attr="placeholder=auth.password;aria-label=auth.password">
 <button id="authSubmit" type="submit"></button>
 <div id="authMsg" role="alert"></div>
 <button id="authSwitch" type="button"></button>
@@ -116,17 +117,17 @@
 
 <section id="profile" class="page" aria-labelledby="profileTitle" hidden>
 <div class="phead">
-<button id="profileBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<button id="profileBack" class="iconbtn" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
 <h1 id="profileTitle"></h1>
-<button id="shareProfile" class="sharebtn" hidden><svg class="i" aria-hidden="true"><use href="#i-share"/></svg>مشاركة الحساب</button>
-<button class="guest" onclick="closeProfile()">تسجيل الدخول</button>
+<button id="shareProfile" class="sharebtn" hidden><svg class="i" aria-hidden="true"><use href="#i-share"/></svg><span data-i18n="profile.share"></span></button>
+<button class="guest" onclick="closeProfile()" data-i18n="common.signIn"></button>
 </div>
 <div id="profileMsg" class="pagemsg" role="status"></div>
 <div id="profileView" hidden>
-<div class="pcover"><div id="pCover" class="cover-img"></div><div id="pRing"><span id="pAvatar" class="avatar big"></span><button id="pStory" type="button" aria-label="عرض القصة" hidden></button></div></div>
+<div class="pcover"><div id="pCover" class="cover-img"></div><div id="pRing"><span id="pAvatar" class="avatar big"></span><button id="pStory" type="button" hidden data-i18n-attr="aria-label=profile.showStory"></button></div></div>
 <div class="pname"><strong id="pName" dir="auto"></strong><span id="pRank" class="rank" dir="auto"></span></div>
 <p id="pBio" dir="auto"></p>
-<div id="pStats"><span><b id="pCount">–</b> أعمال</span><span><b id="pLikes">–</b> إعجابات</span><span>المستوى <b id="pLevel"></b></span></div>
+<div id="pStats"><span><b id="pCount">–</b> <span id="pCountLabel"></span></span><span><b id="pLikes">–</b> <span id="pLikesLabel"></span></span><span><span data-i18n="profile.level"></span> <b id="pLevel"></b></span></div>
 <div id="pFriend" hidden>
 <div id="pBond" hidden></div>
 <div class="prow">
@@ -136,101 +137,105 @@
 </div>
 <div id="pOwn">
 <small id="pXp"></small>
-<button id="editProfile" class="secondary" onclick="editProfile(true)"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>تعديل الملف</button>
-<a class="secondary" href="#library"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg>مكتبة أعمالي</a>
-<a class="secondary" href="#settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>الإعدادات</a>
+<button id="editProfile" class="secondary" onclick="editProfile(true)"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg><span data-i18n="profile.edit"></span></button>
+<a class="secondary" href="#library"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="library.title"></span></a>
+<a class="secondary" href="#settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg><span data-i18n="settings.title"></span></a>
 </div>
-<h2 class="sr">الأعمال</h2>
+<h2 class="sr" data-i18n="profile.worksTitle"></h2>
 <div id="pPosts" class="grid"></div>
 </div>
 <form id="profileForm" class="pcard" hidden>
 <div id="eCover" class="cover-img"></div>
 <div class="prow">
-<button id="pickCover" class="secondary" type="button">تغيير الغلاف</button>
-<button id="removeCover" class="secondary" type="button">حذف الغلاف</button>
+<button id="pickCover" class="secondary" type="button" data-i18n="profile.changeCover"></button>
+<button id="removeCover" class="secondary" type="button" data-i18n="profile.removeCover"></button>
 </div>
 <input id="coverFile" type="file" accept="image/*" hidden>
 <span id="eAvatar" class="avatar big"></span>
 <div class="prow">
-<button id="pickAvatar" class="secondary" type="button">تغيير الصورة</button>
-<button id="removeAvatar" class="secondary" type="button">حذف الصورة</button>
+<button id="pickAvatar" class="secondary" type="button" data-i18n="profile.changePhoto"></button>
+<button id="removeAvatar" class="secondary" type="button" data-i18n="profile.removePhoto"></button>
 </div>
 <input id="avatarFile" type="file" accept="image/*" hidden>
-<label for="eName">اسم العرض</label>
+<label for="eName" data-i18n="profile.displayName"></label>
 <input id="eName" type="text" dir="auto" minlength="2" maxlength="30" autocomplete="nickname" required>
-<label for="eBio">نبذة</label>
+<label for="eBio" data-i18n="profile.bio"></label>
 <textarea id="eBio" dir="auto" rows="4" maxlength="160"></textarea>
-<small>الاسم والنبذة والصورة والغلاف والمستوى والرتبة يراها أي شخص عنده رابط ملفك، ويقدر أي عضو يلقاك بالبحث عن اسم العرض.</small>
-<button id="saveProfile" class="primary" type="submit">حفظ</button>
-<button class="secondary" type="button" onclick="editProfile(false)">رجوع</button>
+<small data-i18n="profile.visibleNote"></small>
+<button id="saveProfile" class="primary" type="submit" data-i18n="common.save"></button>
+<button class="secondary" type="button" onclick="editProfile(false)" data-i18n="common.back"></button>
 </form>
 </section>
 
 <section id="settings" class="page" aria-labelledby="settingsTitle" hidden>
 <div class="phead">
-<a class="iconbtn" href="#profile" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
-<h1 id="settingsTitle">الإعدادات</h1>
+<a class="iconbtn" href="#profile" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
+<h1 id="settingsTitle" data-i18n="settings.title"></h1>
 </div>
 <form id="themeForm" class="fields">
 <fieldset>
-<legend>المظهر</legend>
-<label class="choice"><input type="radio" name="theme" value="auto"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span><b>تلقائي</b><small>يتبع إعداد جهازك</small></span></label>
-<label class="choice"><input type="radio" name="theme" value="light"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg><span><b>فاتح</b><small>خلفية بيضاء ونص أسود</small></span></label>
-<label class="choice"><input type="radio" name="theme" value="dark"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span><b>ليلي</b><small>خلفية سوداء ونص أبيض</small></span></label>
+<legend data-i18n="settings.theme"></legend>
+<label class="choice"><input type="radio" name="theme" value="auto"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span><b data-i18n="settings.auto"></b><small data-i18n="settings.autoHint"></small></span></label>
+<label class="choice"><input type="radio" name="theme" value="light"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg><span><b data-i18n="settings.light"></b><small data-i18n="settings.lightHint"></small></span></label>
+<label class="choice"><input type="radio" name="theme" value="dark"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span><b data-i18n="settings.dark"></b><small data-i18n="settings.darkHint"></small></span></label>
 </fieldset>
-<small>ينحفظ اختيارك على هذا الجهاز فقط.</small>
+<fieldset>
+<legend data-i18n="settings.language"></legend>
+<div id="langList"></div>
+</fieldset>
+<small data-i18n="settings.savedNote"></small>
 </form>
 </section>
 
 <section id="friends" class="page" aria-labelledby="friendsTitle" hidden>
-<div class="phead"><h1 id="friendsTitle">الأصدقاء</h1></div>
+<div class="phead"><h1 id="friendsTitle" data-i18n="nav.friends"></h1></div>
 <form id="searchForm" role="search">
 <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
-<input id="searchText" type="search" dir="auto" minlength="2" maxlength="100" autocomplete="off" placeholder="ابحث بالاسم أو الصق رابط حساب" aria-label="ابحث عن شخص" required>
-<button id="searchSubmit" type="submit">بحث</button>
+<input id="searchText" type="search" dir="auto" minlength="2" maxlength="100" autocomplete="off" required data-i18n-attr="placeholder=friends.searchPlaceholder;aria-label=friends.searchLabel">
+<button id="searchSubmit" type="submit" data-i18n="friends.search"></button>
 </form>
 <div id="friendsMsg" class="pagemsg" role="status"></div>
 <div id="searchResults"></div>
 <div id="friendLists"></div>
 </section>
 
-<section id="dm" class="page full" aria-label="محادثة مع صديق" hidden>
+<section id="dm" class="page full" hidden data-i18n-attr="aria-label=dm.title">
 <div class="phead">
-<button id="dmBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<button id="dmBack" class="iconbtn" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
 <a id="dmWho" class="author"></a>
 </div>
 <div id="dmMsg" class="pagemsg" role="status"></div>
-<div id="dmList" role="log" aria-label="الرسائل"></div>
+<div id="dmList" role="log" data-i18n-attr="aria-label=dm.list"></div>
 <form id="dmForm" class="sendbar">
-<textarea id="dmText" dir="auto" rows="1" maxlength="1000" placeholder="اكتب رسالة..." aria-label="اكتب رسالة" required></textarea>
-<button class="sendbtn" type="submit" aria-label="إرسال الرسالة"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+<textarea id="dmText" dir="auto" rows="1" maxlength="1000" required data-i18n-attr="placeholder=dm.placeholder;aria-label=dm.write"></textarea>
+<button class="sendbtn" type="submit" data-i18n-attr="aria-label=dm.send"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </form>
 </section>
 
 <section id="posts" class="page" aria-labelledby="postsTitle" hidden>
 <div class="phead">
-<button id="postBack" class="iconbtn" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<button id="postBack" class="iconbtn" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
 <h1 id="postsTitle"></h1>
-<button class="guest" onclick="closeProfile()">تسجيل الدخول</button>
+<button class="guest" onclick="closeProfile()" data-i18n="common.signIn"></button>
 </div>
 <div id="postsMsg" class="pagemsg" role="status"></div>
-<div id="stories" role="list" aria-label="القصص" hidden></div>
+<div id="stories" role="list" hidden data-i18n-attr="aria-label=story.list"></div>
 <div id="feed" hidden></div>
 <article id="post" hidden>
 <div class="cardhead">
 <a id="postAuthor" class="author"></a>
-<button id="postReport" class="iconbtn" type="button" aria-label="إبلاغ عن المنشور"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg></button>
-<button id="postDelete" class="iconbtn" type="button" aria-label="حذف المنشور"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
+<button id="postReport" class="iconbtn" type="button" data-i18n-attr="aria-label=posts.report"><svg class="i" aria-hidden="true"><use href="#i-flag"/></svg></button>
+<button id="postDelete" class="iconbtn" type="button" data-i18n-attr="aria-label=posts.delete"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
 </div>
 <form id="reportForm" class="fields" hidden>
-<label for="reportReason">ما المشكلة في هذا المنشور؟</label>
+<label for="reportReason" data-i18n="posts.reportWhy"></label>
 <div class="chips">
-<button type="button">محتوى مسيء</button>
-<button type="button">احتيال أو خداع</button>
-<button type="button">عمل مسروق</button>
+<button type="button" data-i18n="posts.reportAbuse"></button>
+<button type="button" data-i18n="posts.reportScam"></button>
+<button type="button" data-i18n="posts.reportStolen"></button>
 </div>
-<textarea id="reportReason" dir="auto" rows="2" minlength="3" maxlength="300" placeholder="اختر سبباً أو اكتبه" required></textarea>
-<button class="primary" type="submit">إرسال البلاغ</button>
+<textarea id="reportReason" dir="auto" rows="2" minlength="3" maxlength="300" required data-i18n-attr="placeholder=posts.reportPlaceholder"></textarea>
+<button class="primary" type="submit" data-i18n="posts.reportSend"></button>
 </form>
 <div id="postMedia"></div>
 <div id="postDoc" class="msg doc" dir="auto"></div>
@@ -239,9 +244,9 @@
 <div class="capsule">
 <button id="postLike" class="act" type="button"></button>
 <button id="postTalk" class="act" type="button"></button>
-<button id="postShare" class="act" type="button" aria-label="مشاركة"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg></button>
+<button id="postShare" class="act" type="button" data-i18n-attr="aria-label=common.share"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg></button>
 </div>
-<button id="postEdit" class="act grow" type="button"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>عدّل عليه</button>
+<button id="postEdit" class="act grow" type="button"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg><span data-i18n="posts.remix"></span></button>
 </div>
 <div class="cardtext">
 <h2 id="postTitle" dir="auto"></h2>
@@ -252,39 +257,39 @@
 <h3 id="commentsTitle"></h3>
 <div id="commentList"></div>
 <form id="commentForm">
-<textarea id="commentText" dir="auto" rows="1" maxlength="500" placeholder="اكتب تعليقاً..." aria-label="اكتب تعليقاً" required></textarea>
-<button class="sendbtn" type="submit" aria-label="إرسال التعليق"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+<textarea id="commentText" dir="auto" rows="1" maxlength="500" required data-i18n-attr="placeholder=posts.commentPlaceholder;aria-label=posts.writeComment"></textarea>
+<button class="sendbtn" type="submit" data-i18n-attr="aria-label=posts.sendComment"><svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
 </form>
 </article>
 </section>
 
 <section id="publish" class="page top" aria-labelledby="publishTitle" hidden>
 <div class="phead">
-<button class="iconbtn" onclick="closePublish()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
-<h1 id="publishTitle">منشور جديد</h1>
+<button class="iconbtn" onclick="closePublish()" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="publishTitle" data-i18n="publish.title"></h1>
 </div>
 <form id="publishForm" class="fields">
 <div id="publishMedia"></div>
-<label for="workTitle">العنوان</label>
-<input id="workTitle" type="text" dir="auto" minlength="3" maxlength="60" placeholder="اسم قصير لعملك" required>
-<label for="workDesc">الوصف</label>
-<textarea id="workDesc" dir="auto" rows="3" maxlength="200" placeholder="اختياري، حتى 200 حرف"></textarea>
+<label for="workTitle" data-i18n="publish.name"></label>
+<input id="workTitle" type="text" dir="auto" minlength="3" maxlength="60" required data-i18n-attr="placeholder=publish.namePlaceholder">
+<label for="workDesc" data-i18n="publish.desc"></label>
+<textarea id="workDesc" dir="auto" rows="3" maxlength="200" data-i18n-attr="placeholder=publish.descPlaceholder"></textarea>
 <fieldset>
-<legend>من يقدر يشوفه؟</legend>
-<label class="choice"><input type="radio" name="visibility" value="public" checked><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span><b>عام</b><small>يظهر للجميع في المنشورات</small></span></label>
-<label class="choice"><input type="radio" name="visibility" value="friends"><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span><b>أصدقاء فقط</b><small>يراه من بينك وبينه صداقة</small></span></label>
-<label class="choice"><input type="radio" name="visibility" value="private"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span><b>خاص</b><small>لا يراه أحد غيرك</small></span></label>
+<legend data-i18n="publish.who"></legend>
+<label class="choice"><input type="radio" name="visibility" value="public" checked><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span><b data-i18n="visibility.public"></b><small data-i18n="publish.publicHint"></small></span></label>
+<label class="choice"><input type="radio" name="visibility" value="friends"><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span><b data-i18n="visibility.friends"></b><small data-i18n="publish.friendsHint"></small></span></label>
+<label class="choice"><input type="radio" name="visibility" value="private"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span><b data-i18n="visibility.private"></b><small data-i18n="publish.privateHint"></small></span></label>
 </fieldset>
-<small>يُطبع ختمك على العمل، وكل من يعدّل عليه يكمل سلالته. من يشوف المنشور يقدر يشوف الكود ويعدّل على نسخة منه.</small>
+<small data-i18n="publish.note"></small>
 <div id="publishMsg" role="alert"></div>
-<button id="publishSubmit" class="primary" type="submit">نشر</button>
+<button id="publishSubmit" class="primary" type="submit" data-i18n="publish.submit"></button>
 </form>
 </section>
 
 <section id="library" class="page" aria-labelledby="libraryTitle" hidden>
 <div class="phead">
-<a class="iconbtn" href="#profile" aria-label="رجوع"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
-<h1 id="libraryTitle">مكتبة أعمالي</h1>
+<a class="iconbtn" href="#profile" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
+<h1 id="libraryTitle" data-i18n="library.title"></h1>
 </div>
 <div id="libraryMsg" class="pagemsg" role="status"></div>
 <div id="libraryList"></div>
@@ -292,49 +297,49 @@
 
 <section id="storyNew" class="page top" aria-labelledby="storyNewTitle" hidden>
 <div class="phead">
-<button class="iconbtn" onclick="closeStoryNew()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
-<h1 id="storyNewTitle">قصة جديدة</h1>
+<button class="iconbtn" onclick="closeStoryNew()" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="storyNewTitle" data-i18n="story.new"></h1>
 </div>
 <form id="storyForm">
-<label id="storyGallery"><input id="storyFile" type="file" accept="image/*,video/*"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg><span><b>صورة أو فيديو</b><small>من الاستوديو، والفيديو لحد 30 ثانية</small></span></label>
+<label id="storyGallery"><input id="storyFile" type="file" accept="image/*,video/*"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg><span><b data-i18n="story.media"></b><small data-i18n="story.mediaHint"></small></span></label>
 <div id="storyMedia"></div>
 <div id="storyFileMsg" role="alert"></div>
-<div id="storyPick" role="radiogroup" aria-label="اختر عملاً"></div>
+<div id="storyPick" role="radiogroup" data-i18n-attr="aria-label=story.pick"></div>
 <div id="storyBar" hidden>
-<div class="seg" role="radiogroup" aria-label="من يقدر يشوفها؟">
-<label><input type="radio" name="visibility" value="friends" checked><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg>أصدقاء فقط</label>
-<label><input type="radio" name="visibility" value="public"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>الجميع</label>
+<div class="seg" role="radiogroup" data-i18n-attr="aria-label=story.who">
+<label><input type="radio" name="visibility" value="friends" checked><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span data-i18n="visibility.friends"></span></label>
+<label><input type="radio" name="visibility" value="public"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="story.public"></span></label>
 </div>
 <div id="storyMsg" role="alert"></div>
-<button id="storySubmit" class="primary" type="submit">انشر القصة</button>
-<small>تختفي وتُحذف بعد 24 ساعة</small>
+<button id="storySubmit" class="primary" type="submit" data-i18n="story.submit"></button>
+<small data-i18n="story.life"></small>
 </div>
 </form>
 </section>
 
-<section id="story" class="top" aria-label="قصة" hidden>
+<section id="story" class="top" hidden data-i18n-attr="aria-label=story.one">
 <div id="storyBars" aria-hidden="true"></div>
 <div class="phead">
 <a id="storyWho" class="author"></a>
-<button id="storyDelete" class="iconbtn" type="button" aria-label="حذف القصة" hidden><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
-<button id="storyClose" class="iconbtn" type="button" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<button id="storyDelete" class="iconbtn" type="button" hidden data-i18n-attr="aria-label=story.delete"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></button>
+<button id="storyClose" class="iconbtn" type="button" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
 </div>
 <div id="storyStage"></div>
-<button id="storyPrev" class="storyside" type="button" aria-label="السابق"></button>
-<button id="storyNext" class="storyside" type="button" aria-label="التالي"></button>
+<button id="storyPrev" class="storyside" type="button" data-i18n-attr="aria-label=story.prev"></button>
+<button id="storyNext" class="storyside" type="button" data-i18n-attr="aria-label=story.next"></button>
 <div id="storyFoot">
 <button id="storyViews" type="button" hidden></button>
 <button id="storyLike" type="button" hidden></button>
 </div>
 <div id="storySheet" role="dialog" aria-labelledby="sheetTitle" hidden>
-<div class="sheethead"><h2 id="sheetTitle">المشاهدات</h2><button id="sheetClose" class="iconbtn" type="button" aria-label="إغلاق القائمة"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+<div class="sheethead"><h2 id="sheetTitle" data-i18n="story.viewers"></h2><button id="sheetClose" class="iconbtn" type="button" data-i18n-attr="aria-label=story.closeSheet"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
 <div id="viewerList"></div>
 </div>
 </section>
 
 <section id="player" class="top" aria-labelledby="playerTitle" hidden>
 <div class="phead">
-<button class="iconbtn close" onclick="closePlayer()" aria-label="إغلاق"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<button class="iconbtn close" onclick="closePlayer()" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
 <h1 id="playerTitle" dir="auto"></h1>
 </div>
 <div id="stage"></div>
