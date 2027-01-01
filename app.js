@@ -133,6 +133,79 @@ const NO_NAME='عضو بدون اسم';
 let profile=null;
 let profileRequest=0;
 
+/* الختم: مثل الختم الأسطواني في سومر، توقيع بصري ثابت لكل مستخدم يُشتق من معرّفه العام.
+الحجر والرموز لا تتغير أبداً، والمستوى يزيد النقوش فقط. */
+const STONES=[['#d08a5b','#341a0c'],['#3f5fd0','#eef1ff'],['#b8432f','#ffe9df'],['#e4d9c1','#42382a'],['#2c8468','#e2fff2'],['#59607a','#f1f2f8'],['#d9a93a','#3d2a05']];
+const GLYPHS=[
+'M12 2v20M2 12h20M5 5l14 14M19 5L5 19', // نجمة
+'M17 4a9 9 0 1 0 3 12A8 8 0 0 1 17 4z', // هلال
+'M12 22V9M12 9C9 4 5 5 3 8M12 9c3-5 7-4 9-1M12 9c-4 0-6 3-6 6M12 9c4 0 6 3 6 6', // نخلة
+'M2 7q5-5 10 0t10 0M2 13q5-5 10 0t10 0M2 19q5-5 10 0t10 0', // نهر
+'M2 21L9 7l4 8 3-5 6 11z', // جبل
+'M2 12q10-11 20 0q-10 11-20 0zM12 9v6M9 12h6', // عين
+'M3 4q0 9 9 9t9-9M12 13v8M8 21h8', // قرنا ثور
+'M3 12q7-8 14 0q-7 8-14 0zM17 12l5-5v10z', // سمكة
+'M3 21h18M5 21v-5h14v5M8 16v-5h8v5M10.5 11V6h3v5', // زقورة
+'M12 3v18M7 7v14M17 7v14M5 13h14' // قصب
+];
+
+function sealOf(id){
+let h=2166136261;
+for(const c of id||'')h=Math.imul(h^c.charCodeAt(0),16777619)>>>0;
+const stone=STONES[h%STONES.length];
+const pool=GLYPHS.slice();
+const glyphs=[];
+while(pool.length){h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;glyphs.push(pool.splice(h%pool.length,1)[0]);}
+// سطر من خمس علامات مسمارية يفرّق بين ختمين لهما نفس الرمز
+let marks='';
+for(let i=0;i<5;i++){
+h^=h<<13;h^=h>>>17;h^=h<<5;h>>>=0;
+const x=8+i*6;
+marks+=['M'+x+' 29v5','M'+(x-2)+' 29l2 5 2-5','M'+(x-2)+' 34l2-5 2 5','M'+x+' 31.5h.01'][h%4];
+}
+return {stone,glyphs,marks};
+}
+
+function drawing(box,stone){
+const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+s.setAttribute('viewBox',box);
+s.setAttribute('aria-hidden','true');
+s.setAttribute('class','seal');
+s.style.background=stone[0];
+s.style.color=stone[1];
+s.add=(d,transform,width=2)=>{
+const p=document.createElementNS('http://www.w3.org/2000/svg','path');
+p.setAttribute('d',d);
+if(transform)p.setAttribute('transform',transform);
+p.setAttribute('stroke-width',width);
+s.appendChild(p);
+};
+return s;
+}
+
+function seal(id,level){
+const {stone,glyphs,marks}=sealOf(id);
+const s=drawing('0 0 40 40',stone);
+s.add(glyphs[0],'translate(9.5 4) scale(.875)',2.6);
+s.add(marks,null,1.9);
+if(level>=3)s.add('M3.5 11v18M36.5 11v18',null,1.4);
+if(level>=6)s.add('M12 37.5h16',null,1.4);
+return s;
+}
+
+// طبعة الختم وهو يتدحرج على الطين: رمزان بالبداية، ورمز إضافي مع كل مستوى
+function frieze(id,level){
+const {stone,glyphs}=sealOf(id);
+const used=glyphs.slice(0,Math.min(1+level,glyphs.length));
+const s=drawing('0 0 360 64',stone);
+s.setAttribute('preserveAspectRatio','xMidYMid slice');
+for(let i=0;i<9;i++)s.add(used[i%used.length],'translate('+(8+i*40)+' 20)');
+let edge='';
+for(let x=0;x<360;x+=12)edge+='M'+x+' 4l6 6 6-6M'+x+' 60l6-6 6 6';
+s.add(edge,null,1.4);
+return s;
+}
+
 function drawAvatar(el,p){
 el.textContent='';
 const name=(p&&p.display_name)||'';
@@ -142,7 +215,8 @@ img.src=p.avatar;
 img.alt='';
 el.appendChild(img);
 }else{
-el.textContent=name?[...name][0]:'؟';
+if(p&&p.public_id)el.appendChild(seal(p.public_id,p.level));
+else el.textContent=name?[...name][0]:'؟';
 }
 }
 
@@ -162,6 +236,7 @@ function showProfile(p,own){
 $('profileMsg').textContent='';
 $('profileForm').hidden=true;
 drawAvatar($('pAvatar'),p);
+$('pFrieze').replaceChildren(frieze(p.public_id,p.level));
 $('pName').textContent=p.display_name||NO_NAME;
 $('pLevel').textContent=p.level;
 $('pCount').textContent=$('pLikes').textContent='–';
@@ -217,6 +292,7 @@ try{
 const p=await profileApi(own?'/api/profile':'/api/public-profile?id='+other[1]);
 if(ticket!==profileRequest)return;
 if(own)setProfile(p);
+if(other)p.public_id=other[1];
 showProfile(p,own);
 listPosts($('pPosts'),own?p.public_id:other[1],ticket,own?'ما نشرت أي عمل بعد.':'لا توجد أعمال منشورة.',own);
 }catch(e){
@@ -325,6 +401,7 @@ const WORK_MAX=200*1024;
 let post=null;
 let pending=null;
 let backTo='#posts';
+let justPublished=null;
 
 function el(tag,cls,text){
 const e=document.createElement(tag);
@@ -490,22 +567,81 @@ btn.setAttribute('aria-label','إعجاب ('+p.likes+')');
 btn.setAttribute('aria-pressed',p.liked);
 }
 
-function feedCard(p){
-const card=el('article','card');
-const link='#post/'+p.id;
-const head=el('div','cardhead');
-head.appendChild(fillAuthor(el('a','author'),p.author,p.created_at));
-let view;
-if(p.type==='markdown'){
-view=el('a','media');
-view.href=link;
+/* ---------- السلالة ----------
+البطاقة ليست منشوراً واحداً بل فكرة: تبدأ بالأصل، وكل "عدّل عليه" يضيف لها تطوّراً من شخص آخر.
+السحب للأعلى = فكرة ثانية، والسحب للجانب = كيف تطورت نفس الفكرة. */
+
+const seen=new IntersectionObserver(items=>items.forEach(x=>{
+if(!x.isIntersecting)return;
+seen.unobserve(x.target);
+x.target.grow();
+}),{rootMargin:'400px'});
+
+function stepName(list,i){return i===0?'الأصل':'التطوّر '+i;}
+
+function stepOf(list,i){return stepName(list,i)+(i?' من '+(list.length-1):'');}
+
+// سلسلة أختام أصحاب التطوّرات
+function chain(list,current,pick){
+const box=el('div','chain');
+box.append(...list.map((p,i)=>{
+const b=el('button','link');
+b.type='button';
+b.setAttribute('aria-label',stepName(list,i)+'، '+(p.author.display_name||NO_NAME));
+b.appendChild(seal(p.author.public_id,p.author.level));
+b.onclick=()=>pick(i);
+return b;
+}));
+box.mark=i=>{
+[...box.children].forEach((b,k)=>{
+if(k===i)b.setAttribute('aria-current','step');
+else b.removeAttribute('aria-current');
+});
+const b=box.children[i];
+box.scrollBy({left:b.getBoundingClientRect().left+b.offsetWidth/2-box.getBoundingClientRect().left-box.clientWidth/2,behavior:'smooth'});
+};
+requestAnimationFrame(()=>box.mark(current));
+return box;
+}
+
+function stepMedia(p){
+const load=()=>postWork(p.id);
+if(p.type!=='markdown')return media(p.type,p.title,load);
+const view=el('a','media');
+view.href='#post/'+p.id;
 view.setAttribute('aria-label','قراءة '+p.title);
 const pill=el('span','playpill');
 pill.append(icon('markdown'),'قراءة');
-view.append(preview(()=>postWork(p.id)),pill);
-}else view=media(p.type,p.title,()=>postWork(p.id));
+view.append(preview(load),pill);
+return view;
+}
 
-const actions=el('div','actions');
+function feedCard(first){
+const card=el('article','card');
+const title=el('a','cardtitle');
+const name=el('h2');
+name.dir='auto';
+const step=el('small');
+title.append(name,step);
+const reel=el('div','reel');
+const line=el('div');
+const foot=el('div','cardfoot');
+const desc=el('p','desc clamp');
+desc.dir='auto';
+card.append(title,reel,line,desc,foot);
+
+let list=[first],now=-1;
+const show=i=>{
+if(i===now)return;
+now=i;
+const p=list[i];
+title.href='#post/'+p.id;
+name.textContent=p.title;
+step.textContent=list.length>1?stepOf(list,i):'';
+desc.textContent=p.description;
+desc.hidden=!p.description;
+if(line.firstChild)line.firstChild.mark(i);
+
 const like=el('button','act');
 drawLike(like,p);
 like.onclick=async()=>{
@@ -518,27 +654,51 @@ drawLike(like,p);
 like.disabled=false;
 };
 const talk=el('a','act');
-talk.href=link;
+talk.href='#post/'+p.id;
 talk.setAttribute('aria-label','التعليقات ('+p.comments+')');
 talk.append(icon('chat'),String(p.comments));
-const edit=el('button','act end');
+const edit=el('button','act grow');
 edit.append(icon('edit'),'عدّل عليه');
 edit.onclick=async()=>{
 try{remix({...p,...await postWork(p.id)});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
 };
-actions.append(like,talk,edit);
+const acts=el('div','actions');
+acts.append(like,talk,edit);
+foot.replaceChildren(fillAuthor(el('a','author'),p.author,p.created_at),acts);
+};
+const go=(i,behavior)=>{
+const m=reel.children[i].getBoundingClientRect(),b=reel.getBoundingClientRect();
+reel.scrollBy({left:m.left+m.width/2-b.left-b.width/2,behavior});
+};
+reel.appendChild(stepMedia(first));
+show(0);
 
-const text=el('a','cardtext');
-text.href=link;
-const title=el('h2','',p.title);
-title.dir='auto';
-text.appendChild(title);
-if(p.description){
-const d=el('p','desc clamp',p.description);
-d.dir='auto';
-text.appendChild(d);
+if(first.grown||first.root!==first.id){
+card.grow=async()=>{
+let d;
+try{d=await profileApi('/api/post/family?id='+first.id);}catch(e){return;}
+if(d.posts.length<2||!card.isConnected)return;
+list=d.posts;
+const at=Math.max(0,list.findIndex(p=>p.id===first.id));
+reel.replaceChildren(...list.map(stepMedia));
+card.classList.add('family');
+line.replaceChildren(chain(list,at,i=>go(i,'smooth')));
+go(at,'instant');
+now=-1;
+show(at);
+reel.onscroll=()=>{
+const mid=reel.getBoundingClientRect();
+const x=mid.left+mid.width/2;
+let best=0,gap=Infinity;
+[...reel.children].forEach((m,i)=>{
+const b=m.getBoundingClientRect(),g=Math.abs(b.left+b.width/2-x);
+if(g<gap){gap=g;best=i;}
+});
+show(best);
+};
+};
+seen.observe(card);
 }
-card.append(head,view,actions,text);
 return card;
 }
 
@@ -563,6 +723,7 @@ return box;
 async function listPosts(box,author,ticket,empty,own){
 box.replaceChildren(skeleton(!!author));
 let next=null;
+const roots=new Set(); // كل سلالة تظهر مرة واحدة
 const load=async()=>{
 const q=new URLSearchParams();
 if(author)q.set('author',author);
@@ -574,7 +735,8 @@ $('pCount').textContent=d.stats.posts;
 $('pLikes').textContent=d.stats.likes;
 }
 box.lastChild.remove(); // التحميل أو زر المزيد
-box.append(...d.posts.map(author?gridItem:feedCard));
+const fresh=author?d.posts:d.posts.filter(p=>!roots.has(p.root)&&roots.add(p.root));
+box.append(...fresh.map(author?gridItem:feedCard));
 next=d.next;
 if(next){
 const more=el('button','secondary','عرض المزيد');
@@ -651,8 +813,18 @@ $('postInfo').textContent=TYPES[p.type]+' · '+VISIBILITY[p.visibility]+' · '+w
 // المستند يُعرض بنفس محوّل Markdown الآمن للردود. أما HTML وSVG فلا يعملان إلا داخل openPlayer
 const doc=p.type==='markdown';
 $('postDoc').hidden=!doc;
-$('postMedia').replaceChildren(...doc?[]:[media(p.type,p.title,async()=>p)]);
 $('postDoc').innerHTML=doc?md(p.content):'';
+$('postMedia').replaceChildren(...doc?[]:[media(p.type,p.title,async()=>p)]);
+const mark=el('div','stamp'+(justPublished===p.id?' fresh':''));
+mark.appendChild(seal(p.author.public_id,p.author.level));
+(doc?$('postDoc'):$('postMedia').firstChild).appendChild(mark);
+justPublished=null;
+$('postChain').replaceChildren();
+profileApi('/api/post/family?id='+p.id).then(d=>{
+if(post!==p||d.posts.length<2)return;
+const at=d.posts.findIndex(x=>x.id===p.id);
+$('postChain').replaceChildren(chain(d.posts,at,i=>{location.hash='#post/'+d.posts[i].id;}),el('small','',at<0?'':stepOf(d.posts,at)));
+}).catch(()=>{});
 $('postDelete').hidden=!p.mine;
 $('postReport').hidden=p.mine;
 $('reportForm').hidden=true;
@@ -766,7 +938,7 @@ btn.disabled=true;
 $('publishMsg').textContent='جاري النشر...';
 try{
 const d=await profileApi('/api/posts',sendJson({...work,title:$('workTitle').value,description:$('workDesc').value,visibility:$('publishForm').elements.visibility.value}));
-if(pending===work)location.hash='#post/'+d.id;
+if(pending===work){justPublished=d.id;location.hash='#post/'+d.id;}
 }catch(err){
 if(pending===work)$('publishMsg').textContent=err.message;
 }

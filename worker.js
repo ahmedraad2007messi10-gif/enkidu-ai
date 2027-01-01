@@ -40,6 +40,13 @@ a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a
 EXISTS(SELECT 1 FROM likes WHERE post_id=p.id AND user_id=?1) AS liked`;
 const POST_TABLES=' FROM posts p LEFT JOIN profiles a ON a.user_id=p.user_id ';
 
+// كل منشور عُدّل من منشور آخر ينتمي لنفس السلالة. هذا يصعد من p إلى أصلها عبر المنشورات العامة
+const ROOT=`,(WITH RECURSIVE up(id,parent,n) AS (SELECT p.id,p.remix_of,0 UNION ALL
+SELECT q.id,q.remix_of,up.n+1 FROM up JOIN posts q ON q.id=up.parent WHERE q.visibility='public' AND up.n<50)
+SELECT id FROM up ORDER BY n DESC LIMIT 1) AS root,
+EXISTS(SELECT 1 FROM posts q WHERE q.remix_of=p.id AND q.visibility='public') AS grown`;
+const FAMILY_MAX=40;
+
 const db={
 // يرجع null إذا كان الاسم محجوزاً
 createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt,Date.now()).first(),
@@ -66,11 +73,18 @@ raiseLevel:(env,id,level)=>env.DB.prepare('UPDATE profiles SET level=?2 WHERE us
 publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE public_id=?1').bind(publicId).first(),
 avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first(),
 // التغذية العامة، أو أعمال مستخدم واحد إذا انطلب author
-posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLUMNS+POST_TABLES+'WHERE '+
+posts:async(env,viewer,author,before)=>(await env.DB.prepare('SELECT '+POST_COLUMNS+(author?'':ROOT)+POST_TABLES+'WHERE '+
 (author?VISIBLE+' AND p.user_id=(SELECT user_id FROM profiles WHERE public_id=?5)':"p.visibility='public' AND ?5 IS NULL")+
 ' AND (p.created_at,p.id)<(?2,?3) ORDER BY p.created_at DESC,p.id DESC LIMIT ?4').bind(viewer,before.time,before.id,PAGE_SIZE+1,author).all()).results,
 post:(env,viewer,id)=>env.DB.prepare('SELECT '+POST_COLUMNS+',p.content,r.id AS remix_id,r.title AS remix_title'+POST_TABLES+
 "LEFT JOIN posts r ON r.id=p.remix_of AND (r.visibility='public' OR r.user_id=?1) WHERE p.id=?2 AND "+VISIBLE).bind(viewer,id).first(),
+// سلالة المنشور: يصعد إلى الأصل ثم ينزل لكل ما تفرّع منه، والمخفي عن المشاهد لا يظهر ولا يُعبر منه
+family:async(env,viewer,id)=>(await env.DB.prepare(`WITH RECURSIVE up(id,parent,n) AS (
+SELECT p.id,p.remix_of,0 FROM posts p WHERE p.id=?2 AND ${VISIBLE} UNION ALL
+SELECT p.id,p.remix_of,up.n+1 FROM up JOIN posts p ON p.id=up.parent WHERE ${VISIBLE} AND up.n<50),
+tree(id,root,n) AS (SELECT * FROM (SELECT id,id,0 FROM up ORDER BY n DESC LIMIT 1) UNION ALL
+SELECT p.id,tree.root,tree.n+1 FROM tree JOIN posts p ON p.remix_of=tree.id WHERE ${VISIBLE} AND tree.n<50 LIMIT 300)
+SELECT ${POST_COLUMNS},tree.root${POST_TABLES}JOIN tree ON tree.id=p.id ORDER BY p.id=tree.root DESC,p.created_at DESC,p.id DESC LIMIT ?3`).bind(viewer,id,FAMILY_MAX).all()).results,
 // محتوى العمل وحده، لمعاينته في القوائم بدون تحميل التعليقات
 work:(env,viewer,id)=>env.DB.prepare('SELECT p.type,p.content FROM posts p WHERE p.id=?2 AND '+VISIBLE).bind(viewer,id).first(),
 stats:(env,viewer,author)=>env.DB.prepare('SELECT COUNT(*) AS posts,COALESCE(SUM((SELECT COUNT(*) FROM likes WHERE post_id=p.id)),0) AS likes FROM posts p WHERE p.user_id=(SELECT user_id FROM profiles WHERE public_id=?2) AND '+VISIBLE).bind(viewer,author).first(),
@@ -338,7 +352,7 @@ return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r),le
 function postView(r){
 return {
 id:r.id,type:r.type,title:r.title,description:r.description,visibility:r.visibility,created_at:r.created_at,
-author:authorView(r),likes:r.likes,comments:r.comments,liked:!!r.liked,mine:!!r.mine
+author:authorView(r),root:r.root,grown:r.grown===undefined?undefined:!!r.grown,likes:r.likes,comments:r.comments,liked:!!r.liked,mine:!!r.mine
 };
 }
 
@@ -362,6 +376,15 @@ const rows=await db.posts(env,viewer,author,before);
 const posts=rows.slice(0,PAGE_SIZE).map(postView);
 const last=posts[posts.length-1];
 return json({posts,next:rows.length>PAGE_SIZE?last.created_at+'.'+last.id:null,stats:author&&!m?await db.stats(env,viewer,author):undefined},200);
+}
+
+// من الأصل إلى أحدث تطوّر
+async function getFamily(request,env){
+const id=publicIdFrom(request);
+const rows=id?await db.family(env,await viewerId(request,env),id):[];
+if(!rows.length)return fail(404,'هذا المنشور غير موجود أو غير متاح لك');
+const [root,...rest]=rows.map(postView);
+return json({posts:[root,...rest.reverse()]},200);
 }
 
 async function getWork(request,env){
@@ -519,6 +542,7 @@ const ROUTES={
 '/api/avatar':{GET:getAvatar},
 '/api/posts':{GET:listPosts,POST:createPost},
 '/api/post':{GET:getPost,DELETE:deletePost},
+'/api/post/family':{GET:getFamily},
 '/api/post/work':{GET:getWork},
 '/api/post/like':{POST:likePost,DELETE:unlikePost},
 '/api/post/comments':{POST:commentPost},
