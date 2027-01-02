@@ -169,24 +169,13 @@
 <label for="eName" data-i18n="profile.displayName"></label>
 <input id="eName" type="text" dir="auto" minlength="2" maxlength="30" autocomplete="nickname" required>
 <small id="eNameHint"></small>
+<button id="openUsername" type="button"><span><small data-i18n="auth.username"></small><b><bdi id="eUsername"></bdi></b></span><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
 <label for="eBio" data-i18n="profile.bio"></label>
 <textarea id="eBio" dir="auto" rows="4" maxlength="160"></textarea>
 <small data-i18n="profile.visibleNote"></small>
 <button id="saveProfile" class="primary" type="submit" data-i18n="common.save"></button>
 <button class="secondary" type="button" onclick="editProfile(false)" data-i18n="common.back"></button>
 </form>
-<details id="usernameBox" class="drop">
-<summary><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span data-i18n="security.username"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
-<form id="usernameForm" class="fields">
-<label for="newUsername" data-i18n="security.newUsername"></label>
-<input id="newUsername" type="text" dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="3" maxlength="20" required>
-<small id="usernameHint"></small>
-<label for="usernamePass" data-i18n="security.current"></label>
-<input id="usernamePass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
-<div class="pagemsg" role="status"></div>
-<button class="primary" type="submit" data-i18n="common.save"></button>
-</form>
-</details>
 </section>
 
 <section id="settings" class="page" aria-labelledby="settingsTitle" hidden>
@@ -493,6 +482,21 @@
 <div class="sheethead"><h2 id="pickerTitle" dir="auto"></h2><button class="iconbtn" type="button" onclick="closePicker()" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
 <div id="pickerMsg" class="pagemsg" role="alert"></div>
 <div id="pickerBody"></div>
+</dialog>
+
+<dialog id="usernamePage" aria-labelledby="usernameTitle">
+<form id="usernameForm">
+<div class="phead">
+<button id="usernameClose" class="iconbtn" type="button" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="usernameTitle" data-i18n="auth.username"></h1>
+<button id="usernameSave" class="iconbtn" type="submit" data-i18n-attr="aria-label=common.save"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></button>
+</div>
+<label><small data-i18n="auth.username"></small>
+<input id="newUsername" type="text" dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required></label>
+<p id="usernameMsg" role="alert"></p>
+<p id="usernameHint"></p>
+<p data-i18n="security.usernameAbout"></p>
+</form>
 </dialog>
 
 <dialog id="warning" role="alertdialog" aria-labelledby="warningTitle" aria-describedby="warningText">

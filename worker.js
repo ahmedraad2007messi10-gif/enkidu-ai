@@ -457,7 +457,7 @@ rest.shift();
 return json({ok:true,username:next&&next.username},200,sessionsCookie(rest));
 }
 
-/* تغيير اسم المستخدم وكلمة السر. كلاهما يطلب كلمة السر الحالية، حتى لا يكفي هاتف مفتوح لسرقة الحساب */
+/* تغيير اسم المستخدم، وكلمة السر التي تطلب كلمة السر الحالية حتى لا يكفي هاتف مفتوح لسرقة الحساب */
 
 // الأيام الباقية حتى يُسمح بالتغيير، و 0 إذا كان مسموحاً الآن
 function daysLeft(last,days){
@@ -485,15 +485,13 @@ async function changeUsername(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
 const d=await readJson(request,2000);
-if(!d||typeof d.username!=='string'||typeof d.password!=='string')return fail(400,'badData');
+if(!d||typeof d.username!=='string')return fail(400,'badData');
 const username=cleanUsername(d.username);
 if(!USERNAME.test(username))return fail(400,'username');
 if(username===user.username)return fail(400,'sameUsername');
 const wait=async()=>daysLeft((await db.changes(env,user.id)).username_at,USERNAME_DAYS);
 const days=await wait();
 if(days)return fail(429,'usernameWait',{n:days});
-const wrong=await checkPassword(env,user.id,d.password);
-if(wrong)return wrong;
 if(!await db.changeUsername(env,user.id,username)){
 const now=await wait();
 return now?fail(429,'usernameWait',{n:now}):fail(409,'usernameTaken');

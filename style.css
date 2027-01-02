@@ -278,13 +278,27 @@ legend{padding:0 0 8px}
 #settingsList summary::-webkit-details-marker,.drop>summary::-webkit-details-marker{display:none}
 #settingsList summary span,.drop>summary span{flex:1}
 #settingsList [open]>summary .i:last-child,.drop[open]>summary .i:last-child{transform:rotate(180deg)}
-#usernameBox{margin:0 16px 28px}
-#profileForm[hidden]+#usernameBox{display:none}
+#openUsername{display:flex;align-items:center;gap:12px;width:100%;min-height:64px;padding:8px 16px;border:1px solid var(--line);border-radius:14px;background:var(--card);text-align:start}
+#openUsername span{flex:1;min-width:0}
+#openUsername small,#openUsername b{display:block;text-align:start;overflow-wrap:anywhere}
+#usernamePage{width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;background:var(--bg);color:var(--ink)}
+#usernameForm{max-width:560px;margin:auto}
+#usernameSave{background:var(--fill);color:var(--on-fill)}
+#usernameSave:disabled{opacity:.4}
+#usernameForm label{display:block;margin:20px 16px 14px;padding:10px 16px;border:2px solid var(--line);border-radius:18px}
+#usernameForm label:focus-within{border-color:var(--brand)}
+#usernameForm label small{display:block;color:var(--soft)}
+#usernameForm input{width:100%;padding:4px 0;border:0;outline:0;background:none;color:inherit;font-size:18px}
+[dir=rtl] #usernameForm input{text-align:right}
+#usernameForm input:read-only{opacity:.5}
+#usernameForm p{margin:0;padding:0 18px 12px;color:var(--soft);line-height:1.7}
+#usernameForm #usernameMsg{color:var(--red)}
+#usernameForm #usernameMsg:empty{display:none}
 #settingsList .drop{background:var(--card2)}
 .drop form,#settingsList .inside,#settingsList fieldset{margin:0;padding:4px 14px 16px}
 #settingsList .choice:has(:checked),#settingsList .accountrow[aria-current]{background:var(--bg)}
-#profile .drop input,#settingsList .drop input{background:var(--bg)}
-#profile .drop input:disabled,.drop button:disabled,#eName:read-only{opacity:.5}
+#settingsList .drop input{background:var(--bg)}
+.drop button:disabled,#eName:read-only{opacity:.5}
 .drop small{color:var(--soft)}
 .pcard{align-items:center;padding:8px 16px 28px}
 .pcard label{align-self:flex-start}

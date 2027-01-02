@@ -33,6 +33,7 @@ $('authMsg').textContent='';
 }
 
 function showAuth(msg){
+$('usernamePage').close(); // النافذة تظهر فوق شاشة الدخول
 setMode(false);
 adding=false;
 $('authCancel').hidden=true;
@@ -257,51 +258,64 @@ return row;
 
 /* تغيير اسم المستخدم وكلمة السر */
 
-function closeForm(box){
-box.open=false;
-box.querySelector('form').reset();
-box.querySelector('.pagemsg').textContent='';
-}
+/* صفحة اسم المستخدم: تُفتح من تعديل الملف فوقه، فلا يضيع ما كتبه المستخدم في بقية الحقول */
 
-function drawUsernameHint(days){
+let usernameDays=0;
+
+function setUsernameDays(days){
+usernameDays=days;
 $('usernameHint').textContent=days?t('error.usernameWait',{n:days}):t('security.usernameHint');
-$('usernameForm').querySelectorAll('input,button').forEach(e=>{e.disabled=days>0;});
+$('newUsername').readOnly=$('usernameSave').disabled=days>0;
 }
 
-function securityForm(form,send){
-form.addEventListener('submit',async e=>{
+$('openUsername').onclick=()=>{
+$('newUsername').value=user;
+$('usernameMsg').textContent='';
+setUsernameDays(usernameDays);
+$('usernamePage').showModal();
+if(!usernameDays)$('newUsername').focus();
+};
+
+$('usernameClose').onclick=()=>$('usernamePage').close();
+
+$('usernameForm').addEventListener('submit',async e=>{
 e.preventDefault();
+const msg=$('usernameMsg');
+if($('usernameSave').disabled)return;
+if($('newUsername').value.trim().toLowerCase()===user){$('usernamePage').close();return;}
+if(busy){msg.textContent=t('accounts.busy');return;}
+$('usernameSave').disabled=true;
+msg.textContent='';
+try{
+const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value}));
+enter(d);
+$('eUsername').textContent=user;
+setUsernameDays(30);
+$('usernamePage').close();
+toast(t('security.usernameSaved'));
+}catch(err){
+$('usernameSave').disabled=false;
+msg.textContent=err.message;
+}
+});
+
+$('passwordForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const form=e.target;
 const msg=form.querySelector('.pagemsg');
 const button=form.querySelector('button');
 if(button.disabled)return;
-if(busy){msg.textContent=t('accounts.busy');return;}
+if($('newPass').value!==$('newPass2').value){msg.textContent=t('security.mismatch');return;}
 button.disabled=true;
 msg.textContent=t('common.saving');
 try{
-const done=await send();
-button.disabled=false;
-form.reset();
-msg.textContent=done();
-}catch(e){
-button.disabled=false;
-msg.textContent=e.message;
-}
-});
-}
-
-securityForm($('usernameForm'),async()=>{
-const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value,password:$('usernamePass').value}));
-return ()=>{
-enter(d);
-drawUsernameHint(30);
-return t('security.usernameSaved',{name:d.username});
-};
-});
-
-securityForm($('passwordForm'),async()=>{
-if($('newPass').value!==$('newPass2').value)throw fault('security.mismatch');
 await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value}));
-return ()=>t('security.passwordSaved');
+form.reset();
+msg.textContent=t('security.passwordSaved');
+}catch(err){
+msg.textContent=err.message;
+}
+button.disabled=false;
 });
 
 $('addAccount').onclick=()=>{
@@ -516,7 +530,7 @@ $('eName').value=profile.display_name||'';
 $('eBio').value=profile.bio;
 $('profileView').hidden=true;
 $('profileForm').hidden=false;
-closeForm($('usernameBox'));
+$('eUsername').textContent=user;
 loadWaits(profileRequest);
 }
 
@@ -527,11 +541,11 @@ $('eName').readOnly=days>0;
 $('eNameHint').textContent=days?t('error.displayNameWait',{n:days}):t('profile.nameHint');
 };
 draw(0);
-drawUsernameHint(0);
+setUsernameDays(0);
 try{
 const d=await profileApi('/api/account');
 if(ticket!==profileRequest)return;
-drawUsernameHint(d.username_days);
+setUsernameDays(d.username_days);
 if(!d.name_days)return;
 $('eName').value=profile.display_name||'';
 draw(d.name_days);
@@ -547,6 +561,7 @@ openFromLink();
 async function openFromLink(){
 if(adding)stopAdding();
 const ticket=++profileRequest;
+$('usernamePage').close();
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
 closePlayer();
@@ -577,7 +592,8 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
-closeForm($('passwordBox'));
+$('passwordForm').reset();
+$('passwordForm').querySelector('.pagemsg').textContent='';
 $('passwordUser').value=user;
 loadAccounts(ticket);
 }
@@ -3741,7 +3757,7 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key!=='Escape'||$('picker').open)return; // القائمة السفلية تغلق نفسها
+if(e.key!=='Escape'||$('picker').open||$('usernamePage').open)return; // النوافذ تغلق نفسها
 if(adding)openFromLink();
 else if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
