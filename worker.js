@@ -19,6 +19,10 @@ const USERS_SHOWN=500;
 const PREVIEW_MAX=300;
 const DEFAULT_RANK='عضو';
 const SESSION_DAYS=30;
+const DAY=24*60*MINUTE;
+const NAME_DAYS=7; // المدة بين كل تغيير لاسم العرض والذي بعده
+const USERNAME_DAYS=15;
+const PASSWORD_TRIES=5; // محاولات كلمة السر الحالية خلال 15 دقيقة
 const COOKIE='enkidu_session';
 const ACCOUNTS_MAX=5; // الحسابات المحفوظة على الجهاز الواحد
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
@@ -74,7 +78,8 @@ usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
 profiles: التفاصيل في migrations/0001_profiles.sql
 posts, likes, comments: التفاصيل في migrations/0002_posts.sql
 content_reports (كل البلاغات), alerts, settings, admin_log, rate_limits: التفاصيل في migrations/0010_admin.sql
-covers: التفاصيل في migrations/0003_covers.sql */
+covers: التفاصيل في migrations/0003_covers.sql
+account_changes (آخر تغيير للاسم وكلمة السر): التفاصيل في migrations/0011_account_changes.sql */
 
 const verifiedOf=alias=>'(SELECT u.verified FROM users u WHERE u.id='+alias+'.user_id) AS verified';
 // جدول profiles يجب أن يحمل الاسم p في كل استعلام يستخدمها
@@ -109,6 +114,43 @@ const db={
 createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING '+USER_COLUMNS).bind(username,hash,salt,Date.now()).first(),
 userByName:(env,username)=>env.DB.prepare('SELECT pass_hash,salt,'+USER_COLUMNS+' FROM users WHERE username=?1').bind(username).first(),
 userById:(env,id)=>env.DB.prepare('SELECT '+USER_COLUMNS+' FROM users WHERE id=?1').bind(id).first(),
+passwordOf:(env,id)=>env.DB.prepare('SELECT pass_hash,salt FROM users WHERE id=?1').bind(id).first(),
+// صاحب الجلسة، أو null إذا تغيّرت كلمة السر بعد إنشائها
+userOfSession:async(env,s)=>{
+let user;
+try{
+user=await env.DB.prepare('SELECT '+USER_COLUMNS+',(SELECT password_at FROM account_changes WHERE user_id=users.id) AS password_at FROM users WHERE id=?1').bind(s.id).first();
+}catch(e){
+// قبل إنشاء الجدول لا توجد كلمة سر متغيّرة، فلا نوقف الدخول
+if(!String(e).includes('no such table: account_changes'))throw e;
+return db.userById(env,s.id);
+}
+return user&&s.issued>=(user.password_at||0)?user:null;
+},
+changes:async(env,id)=>await env.DB.prepare('SELECT name_at,username_at FROM account_changes WHERE user_id=?1').bind(id).first()||{},
+// التغييران التاليان يحجزان الموعد ويغيّران الاسم معاً، ويرجعان false إذا لم تنته المدة (أو كان اسم المستخدم محجوزاً)
+rename:async(env,id,name,bio)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare(`INSERT INTO account_changes (user_id,name_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET name_at=excluded.name_at
+WHERE account_changes.name_at IS NULL OR account_changes.name_at<=?3`).bind(id,now,now-NAME_DAYS*DAY),
+env.DB.prepare('UPDATE profiles SET display_name=?2,bio=?3 WHERE user_id=?1 AND (SELECT name_at FROM account_changes WHERE user_id=?1)=?4').bind(id,name,bio,now)
+]);
+return r[1].meta.changes>0;
+},
+changeUsername:async(env,id,username)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare(`INSERT INTO account_changes (user_id,username_at) SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?4) ON CONFLICT (user_id) DO UPDATE SET username_at=excluded.username_at
+WHERE account_changes.username_at IS NULL OR account_changes.username_at<=?3`).bind(id,now,now-USERNAME_DAYS*DAY,username),
+env.DB.prepare('UPDATE users SET username=?2 WHERE id=?1 AND (SELECT username_at FROM account_changes WHERE user_id=?1)=?3 AND NOT EXISTS (SELECT 1 FROM users WHERE username=?2)').bind(id,username,now)
+]);
+return r[1].meta.changes>0;
+},
+changePassword:(env,id,hash,salt)=>env.DB.batch([
+env.DB.prepare('UPDATE users SET pass_hash=?2,salt=?3 WHERE id=?1').bind(id,hash,salt),
+env.DB.prepare('INSERT INTO account_changes (user_id,password_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET password_at=excluded.password_at').bind(id,Date.now())
+]),
 usedOn:async(env,id,day)=>{
 const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?2').bind(id,day).first();
 return r?r.count:0;
@@ -211,7 +253,7 @@ try{
 const [payload,sig]=token.split('.');
 if(!await crypto.subtle.verify('HMAC',key,unb64(sig),enc.encode(payload)))return null;
 const data=JSON.parse(new TextDecoder().decode(unb64(payload)));
-return data.exp>Date.now()?{token,id:data.id}:null;
+return data.exp>Date.now()?{token,id:data.id,issued:data.iat||data.exp-SESSION_DAYS*DAY}:null;
 }catch(e){return null;}
 }));
 }
@@ -222,7 +264,8 @@ return list.length?cookie(list.map(s=>s.token).join('~'),SESSION_DAYS*86400):coo
 
 // يفتح الحساب ويُبقي الحسابات الأخرى المحفوظة. إذا زادت عن الحد يخرج الأقدم
 async function sessionCookie(request,env,userId){
-const payload=b64(enc.encode(JSON.stringify({id:userId,exp:Date.now()+SESSION_DAYS*86400*1000})));
+const now=Date.now();
+const payload=b64(enc.encode(JSON.stringify({id:userId,iat:now,exp:now+SESSION_DAYS*DAY})));
 const sig=b64(await crypto.subtle.sign('HMAC',await hmacKey(env),enc.encode(payload)));
 const others=(await readSessions(request,env)).filter(s=>s&&s.id!==userId);
 return sessionsCookie([{token:payload+'.'+sig},...others].slice(0,ACCOUNTS_MAX));
@@ -231,7 +274,7 @@ return sessionsCookie([{token:payload+'.'+sig},...others].slice(0,ACCOUNTS_MAX))
 async function sessionUser(request,env){
 const [open]=await readSessions(request,env);
 if(!open)return null;
-const user=await db.userById(env,open.id);
+const user=await db.userOfSession(env,open);
 // كل مسار يحتاج دخولاً يمر من هنا، فالمحظور يتوقف في كل التطبيق. الرد يلتقطه fetch في آخر الملف
 if(user&&user.banned)throw bannedFail(user.ban_reason);
 return user;
@@ -336,13 +379,19 @@ throw bannedFail(reason);
 
 /* ---------- الحسابات ---------- */
 
+function cleanUsername(s){return s.normalize('NFKC').trim().toLowerCase();}
+
+const USERNAME=/^[\p{L}\p{N}_.-]{3,20}$/u;
+
+const goodPassword=p=>p.length>=8&&p.length<=128;
+
 async function readCredentials(request){
 const text=await request.text();
 if(text.length>2000)return null;
 try{
 const d=JSON.parse(text);
 if(typeof d.username!=='string'||typeof d.password!=='string')return null;
-return {username:d.username.normalize('NFKC').trim().toLowerCase(),password:d.password};
+return {username:cleanUsername(d.username),password:d.password};
 }catch(e){return null;}
 }
 
@@ -359,8 +408,8 @@ return json({username:user.username,news:await newsCount(env,user.id),invites:aw
 async function register(request,env){
 const c=await readCredentials(request);
 if(!c)return fail(400,'badData');
-if(!/^[\p{L}\p{N}_.-]{3,20}$/u.test(c.username))return fail(400,'username');
-if(c.password.length<8||c.password.length>128)return fail(400,'password');
+if(!USERNAME.test(c.username))return fail(400,'username');
+if(!goodPassword(c.password))return fail(400,'password');
 const {rules}=await loadSettings(env);
 const bucket='signup:'+clientIp(request)+':'+today();
 const crowd='حسابات جديدة كثيرة من نفس الشبكة';
@@ -400,7 +449,7 @@ async function logout(request,env){
 const rest=(await readSessions(request,env)).slice(1).filter(Boolean);
 let next=null;
 while(rest.length){
-next=await db.userById(env,rest[0].id);
+next=await db.userOfSession(env,rest[0]);
 if(next&&!next.banned)break;
 next=null;
 rest.shift();
@@ -408,11 +457,68 @@ rest.shift();
 return json({ok:true,username:next&&next.username},200,sessionsCookie(rest));
 }
 
+/* تغيير اسم المستخدم، وكلمة السر التي تطلب كلمة السر الحالية حتى لا يكفي هاتف مفتوح لسرقة الحساب */
+
+// الأيام الباقية حتى يُسمح بالتغيير، و 0 إذا كان مسموحاً الآن
+function daysLeft(last,days){
+return last?Math.max(0,Math.ceil((last+days*DAY-Date.now())/DAY)):0;
+}
+
+async function accountInfo(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const c=await db.changes(env,user.id);
+return json({username:user.username,name_days:daysLeft(c.name_at,NAME_DAYS),username_days:daysLeft(c.username_at,USERNAME_DAYS)},200);
+}
+
+// يرجع رد الخطأ، أو null إذا كانت كلمة السر صحيحة. الخطأ 400 وليس 401 لأن الجلسة نفسها سليمة
+async function checkPassword(env,userId,password){
+const bucket='password:'+userId;
+if(!await limitsDb.take(env,bucket,15*MINUTE,PASSWORD_TRIES))return fail(429,'passwordBlocked');
+const saved=await db.passwordOf(env,userId);
+if(password.length>128||!sameText(await hashPassword(password,saved.salt),saved.pass_hash))return fail(400,'wrongPassword');
+await env.DB.prepare('DELETE FROM rate_limits WHERE bucket=?1').bind(bucket).run();
+return null;
+}
+
+async function changeUsername(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,2000);
+if(!d||typeof d.username!=='string')return fail(400,'badData');
+const username=cleanUsername(d.username);
+if(!USERNAME.test(username))return fail(400,'username');
+if(username===user.username)return fail(400,'sameUsername');
+const wait=async()=>daysLeft((await db.changes(env,user.id)).username_at,USERNAME_DAYS);
+const days=await wait();
+if(days)return fail(429,'usernameWait',{n:days});
+if(!await db.changeUsername(env,user.id,username)){
+const now=await wait();
+return now?fail(429,'usernameWait',{n:now}):fail(409,'usernameTaken');
+}
+return account(env,{...user,username});
+}
+
+// يُخرج الحساب من كل الأجهزة الأخرى، ويبقى مفتوحاً على هذا الجهاز
+async function changePassword(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,2000);
+if(!d||typeof d.password!=='string'||typeof d.next!=='string')return fail(400,'badData');
+if(!goodPassword(d.next))return fail(400,'password');
+if(d.next===d.password)return fail(400,'samePassword');
+const wrong=await checkPassword(env,user.id,d.password);
+if(wrong)return wrong;
+const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
+await db.changePassword(env,user.id,await hashPassword(d.next,salt),salt);
+return json({ok:true},200,await sessionCookie(request,env,user.id));
+}
+
 /* تبديل الحسابات: لا يعمل إلا مع حساب سبق الدخول إليه بكلمة سره من نفس الجهاز */
 
 async function savedAccounts(request,env){
 const list=await Promise.all((await readSessions(request,env)).map(async s=>{
-const user=s&&await db.userById(env,s.id);
+const user=s&&await db.userOfSession(env,s);
 return user&&{...s,user,profile:await db.profile(env,user.id)};
 }));
 return list[0]?list.filter(Boolean):null;
@@ -513,7 +619,11 @@ const bio=cleanText(d.bio).replace(/\n{3,}/g,'\n\n').trim();
 const nameLength=[...name].length;
 if(nameLength<2||nameLength>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'displayName');
 if([...bio].length>160)return fail(400,'bio');
-return json(await ownProfile(env,await db.saveProfile(env,user.id,name,bio)),200);
+const old=(await db.profile(env,user.id)).display_name;
+// اختيار الاسم أول مرة، أو تعديل النبذة وحدها، لا يبدأ مدة الانتظار
+if(!old||old===name)return json(await ownProfile(env,await db.saveProfile(env,user.id,name,bio)),200);
+if(!await db.rename(env,user.id,name,bio))return fail(429,'displayNameWait',{n:daysLeft((await db.changes(env,user.id)).name_at,NAME_DAYS)});
+return json(await ownProfile(env,await db.profile(env,user.id)),200);
 }
 
 // يقرأ أبعاد JPEG من محتوى الملف نفسه، ويرجع null إذا الملف مو JPEG
@@ -1914,7 +2024,7 @@ return reason===null?badAdminData('السبب حتى 300 حرف'):[banUser(env,i
 
 async function banByName(request,env,d){
 if(typeof d.username!=='string')return badAdminData('أرسل username');
-const user=await db.userByName(env,d.username.normalize('NFKC').trim().toLowerCase());
+const user=await db.userByName(env,cleanUsername(d.username));
 return user?banById(request,env,{id:user.id,reason:d.reason}):noUser();
 }
 
@@ -2056,6 +2166,9 @@ const ROUTES={
 '/api/register':{POST:register},
 '/api/login':{POST:login},
 '/api/logout':{POST:logout},
+'/api/account':{GET:accountInfo},
+'/api/account/username':{POST:changeUsername},
+'/api/account/password':{POST:changePassword},
 '/api/accounts':{GET:listAccounts,POST:changeAccount,DELETE:changeAccount},
 '/api/chat':{POST:chat},
 '/api/profile':{GET:getProfile,POST:updateProfile},

@@ -168,6 +168,8 @@
 <input id="avatarFile" type="file" accept="image/*" hidden>
 <label for="eName" data-i18n="profile.displayName"></label>
 <input id="eName" type="text" dir="auto" minlength="2" maxlength="30" autocomplete="nickname" required>
+<small id="eNameHint"></small>
+<button id="openUsername" type="button"><span><small data-i18n="auth.username"></small><b><bdi id="eUsername"></bdi></b></span><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
 <label for="eBio" data-i18n="profile.bio"></label>
 <textarea id="eBio" dir="auto" rows="4" maxlength="160"></textarea>
 <small data-i18n="profile.visibleNote"></small>
@@ -181,25 +183,48 @@
 <a class="iconbtn" href="#profile" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
 <h1 id="settingsTitle" data-i18n="settings.title"></h1>
 </div>
-<section id="accounts" aria-labelledby="accountsTitle" hidden>
-<h2 id="accountsTitle" data-i18n="accounts.title"></h2>
+<div id="settingsList">
+<details id="accounts" name="settings" hidden>
+<summary><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span data-i18n="accounts.title"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<div class="inside">
 <div id="accountList"></div>
 <div id="accountsMsg" class="pagemsg" role="status"></div>
 <button id="addAccount" class="secondary" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="accounts.add"></span></button>
-</section>
-<form id="themeForm" class="fields">
-<fieldset>
-<legend data-i18n="settings.theme"></legend>
+<details id="passwordBox" class="drop">
+<summary><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span data-i18n="security.password"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<form id="passwordForm" class="fields">
+<input id="passwordUser" type="text" autocomplete="username" readonly hidden>
+<label for="oldPass" data-i18n="security.current"></label>
+<input id="oldPass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
+<label for="newPass" data-i18n="security.newPassword"></label>
+<input id="newPass" type="password" dir="auto" autocomplete="new-password" minlength="8" maxlength="128" required>
+<label for="newPass2" data-i18n="security.repeat"></label>
+<input id="newPass2" type="password" dir="auto" autocomplete="new-password" minlength="8" maxlength="128" required>
+<small data-i18n="security.passwordHint"></small>
+<div class="pagemsg" role="status"></div>
+<button class="primary" type="submit" data-i18n="common.save"></button>
+</form>
+</details>
+</div>
+</details>
+<form id="themeForm">
+<details name="settings">
+<summary><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span data-i18n="settings.theme"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<fieldset data-i18n-attr="aria-label=settings.theme">
 <label class="choice"><input type="radio" name="theme" value="auto"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span><b data-i18n="settings.auto"></b><small data-i18n="settings.autoHint"></small></span></label>
 <label class="choice"><input type="radio" name="theme" value="light"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg><span><b data-i18n="settings.light"></b><small data-i18n="settings.lightHint"></small></span></label>
 <label class="choice"><input type="radio" name="theme" value="dark"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span><b data-i18n="settings.dark"></b><small data-i18n="settings.darkHint"></small></span></label>
 </fieldset>
-<fieldset>
-<legend data-i18n="settings.language"></legend>
+</details>
+<details name="settings">
+<summary><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="settings.language"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<fieldset data-i18n-attr="aria-label=settings.language">
 <div id="langList"></div>
 </fieldset>
+</details>
 <small data-i18n="settings.savedNote"></small>
 </form>
+</div>
 </section>
 
 <section id="friends" class="page" aria-labelledby="friendsTitle" hidden>
@@ -457,6 +482,21 @@
 <div class="sheethead"><h2 id="pickerTitle" dir="auto"></h2><button class="iconbtn" type="button" onclick="closePicker()" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
 <div id="pickerMsg" class="pagemsg" role="alert"></div>
 <div id="pickerBody"></div>
+</dialog>
+
+<dialog id="usernamePage" aria-labelledby="usernameTitle">
+<form id="usernameForm">
+<div class="phead">
+<button id="usernameClose" class="iconbtn" type="button" data-i18n-attr="aria-label=common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+<h1 id="usernameTitle" data-i18n="auth.username"></h1>
+<button id="usernameSave" class="iconbtn" type="submit" data-i18n-attr="aria-label=common.save"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></button>
+</div>
+<label><small data-i18n="auth.username"></small>
+<input id="newUsername" type="text" dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="20" enterkeyhint="done" required></label>
+<p id="usernameMsg" role="alert"></p>
+<p id="usernameHint"></p>
+<p data-i18n="security.usernameAbout"></p>
+</form>
 </dialog>
 
 <dialog id="warning" role="alertdialog" aria-labelledby="warningTitle" aria-describedby="warningText">

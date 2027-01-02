@@ -33,6 +33,7 @@ $('authMsg').textContent='';
 }
 
 function showAuth(msg){
+$('usernamePage').close(); // النافذة تظهر فوق شاشة الدخول
 setMode(false);
 adding=false;
 $('authCancel').hidden=true;
@@ -79,8 +80,32 @@ const e=d&&d.error;
 return e&&typeof e.key==='string'&&i18n.has(e.key)?fault(e.key,e.params,{status}):fault('error.unknown',{status},{status});
 }
 
+// تغيّر اسم المستخدم (هنا أو من جهاز آخر): المحادثات محفوظة على الجهاز باسم الحساب، فننقلها إلى الاسم الجديد
+function followRename(account){
+const id=account.profile&&account.profile.public_id;
+if(!id)return false;
+const key='enkidu-name:'+id;
+const old=localStorage.getItem(key);
+if(old===account.username)return false;
+try{localStorage.setItem(key,account.username);}catch(e){return false;}
+if(!old)return false;
+let moved=false;
+for(const prefix of ['enkidu-chats:','enkidu-last-server:']){
+const value=localStorage.getItem(prefix+old);
+if(value===null||localStorage.getItem(prefix+account.username)!==null)continue;
+localStorage.removeItem(prefix+old); // أولاً، حتى تتسع الذاكرة للنسخة الجديدة
+try{
+localStorage.setItem(prefix+account.username,value);
+moved=true;
+}catch(e){
+localStorage.setItem(prefix+old,value);
+}
+}
+return moved;
+}
+
 function enter(account){
-if(account.username!==user){
+if(followRename(account)||account.username!==user){
 user=account.username;
 localStorage.setItem(USER_KEY,user);
 input.value='';
@@ -230,6 +255,68 @@ if(confirm(t('accounts.confirmRemove',{name:a.username})))change('DELETE',()=>lo
 }));
 return row;
 }
+
+/* تغيير اسم المستخدم وكلمة السر */
+
+/* صفحة اسم المستخدم: تُفتح من تعديل الملف فوقه، فلا يضيع ما كتبه المستخدم في بقية الحقول */
+
+let usernameDays=0;
+
+function setUsernameDays(days){
+usernameDays=days;
+$('usernameHint').textContent=days?t('error.usernameWait',{n:days}):t('security.usernameHint');
+$('newUsername').readOnly=$('usernameSave').disabled=days>0;
+}
+
+$('openUsername').onclick=()=>{
+$('newUsername').value=user;
+$('usernameMsg').textContent='';
+setUsernameDays(usernameDays);
+$('usernamePage').showModal();
+if(!usernameDays)$('newUsername').focus();
+};
+
+$('usernameClose').onclick=()=>$('usernamePage').close();
+
+$('usernameForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const msg=$('usernameMsg');
+if($('usernameSave').disabled)return;
+if($('newUsername').value.trim().toLowerCase()===user){$('usernamePage').close();return;}
+if(busy){msg.textContent=t('accounts.busy');return;}
+$('usernameSave').disabled=true;
+msg.textContent='';
+try{
+const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value}));
+enter(d);
+$('eUsername').textContent=user;
+setUsernameDays(15);
+$('usernamePage').close();
+toast(t('security.usernameSaved'));
+}catch(err){
+$('usernameSave').disabled=false;
+msg.textContent=err.message;
+}
+});
+
+$('passwordForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const form=e.target;
+const msg=form.querySelector('.pagemsg');
+const button=form.querySelector('button');
+if(button.disabled)return;
+if($('newPass').value!==$('newPass2').value){msg.textContent=t('security.mismatch');return;}
+button.disabled=true;
+msg.textContent=t('common.saving');
+try{
+await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value}));
+form.reset();
+msg.textContent=t('security.passwordSaved');
+}catch(err){
+msg.textContent=err.message;
+}
+button.disabled=false;
+});
 
 $('addAccount').onclick=()=>{
 if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
@@ -443,6 +530,26 @@ $('eName').value=profile.display_name||'';
 $('eBio').value=profile.bio;
 $('profileView').hidden=true;
 $('profileForm').hidden=false;
+$('eUsername').textContent=user;
+loadWaits(profileRequest);
+}
+
+// يقفل اسم العرض أو اسم المستخدم إذا لم تنته مدة انتظاره، وتبقى النبذة والصور قابلة للتعديل
+async function loadWaits(ticket){
+const draw=days=>{
+$('eName').readOnly=days>0;
+$('eNameHint').textContent=days?t('error.displayNameWait',{n:days}):t('profile.nameHint');
+};
+draw(0);
+setUsernameDays(0);
+try{
+const d=await profileApi('/api/account');
+if(ticket!==profileRequest)return;
+setUsernameDays(d.username_days);
+if(!d.name_days)return;
+$('eName').value=profile.display_name||'';
+draw(d.name_days);
+}catch(e){} // السيرفر يفحص المدة عند الحفظ أيضاً
 }
 
 function closeProfile(){
@@ -454,6 +561,7 @@ openFromLink();
 async function openFromLink(){
 if(adding)stopAdding();
 const ticket=++profileRequest;
+$('usernamePage').close();
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
 closePlayer();
@@ -483,6 +591,10 @@ loadLibrary(ticket);
 }
 if(settings){
 toggleDrawer(false);
+$('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
+$('passwordForm').reset();
+$('passwordForm').querySelector('.pagemsg').textContent='';
+$('passwordUser').value=user;
 loadAccounts(ticket);
 }
 $('dm').hidden=!dm;
@@ -3645,7 +3757,7 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key!=='Escape'||$('picker').open)return; // القائمة السفلية تغلق نفسها
+if(e.key!=='Escape'||$('picker').open||$('usernamePage').open)return; // النوافذ تغلق نفسها
 if(adding)openFromLink();
 else if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
