@@ -85,7 +85,7 @@ closeStoryNew();
 closeStory();
 closeServerForm();
 hideServerPages();
-$('library').hidden=$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
+$('notices').hidden=$('library').hidden=$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
 }
 
 function setQuota(remaining,limit){
@@ -149,6 +149,7 @@ render();
 setProfile(account.profile);
 setNews(account.news);
 setInvites(account.invites);
+setNotices(account.notices);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 if(account.warning)showWarning(account.warning);
@@ -667,6 +668,13 @@ else a.removeAttribute('aria-current');
 $('profileBack').hidden=own;
 $('friends').hidden=!friends;
 $('settings').hidden=!settings;
+const notices=location.hash==='#notices';
+$('notices').hidden=!notices;
+if(notices){
+if(!user){$('notices').hidden=true;showAuth();return;}
+toggleDrawer(false);
+loadNotices(ticket);
+}
 const library=location.hash==='#library';
 $('library').hidden=!library;
 if(library){
@@ -908,11 +916,69 @@ $('friendBadge').textContent=n>99?'99+':n||'';
 $('friendBadge').hidden=!n;
 }
 
+/* الإشعارات: الجرس في المحادثة والمنشورات، والصفحة #notices */
+
+let noticesLeft=0;
+
+function setNotices(n){
+noticesLeft=n||0;
+document.querySelectorAll('.bell').forEach(b=>{b.hidden=!user;});
+document.querySelectorAll('.bellBadge').forEach(b=>{
+b.textContent=n>99?'99+':n||'';
+b.hidden=!n;
+});
+}
+
+const NOTICE_KINDS={
+comment:{icon:'chat',link:x=>'#post/'+x.target},
+like:{icon:'heart',link:x=>'#post/'+x.target},
+remix:{icon:'edit',link:x=>'#post/'+x.target},
+request:{icon:'invite',link:()=>'#friends'},
+message:{icon:'chat',link:x=>'#chat/'+x.who.public_id},
+invite:{icon:'servers',link:()=>'#servers'}
+};
+
+function noticeRow(x){
+const kind=NOTICE_KINDS[x.kind];
+const row=el('a','notice'+(x.fresh?' fresh':''));
+row.href=kind.link(x);
+const pic=el('span','avatar');
+drawAvatar(pic,x.who);
+const who=el('div','who');
+const many=x.kind==='like'&&x.n>1;
+// الرمزان حول العنوان يعزلان اتجاهه عن اتجاه الجملة
+who.append(nameTag(x.who),el('p','',t(many?'notices.likes':'notices.'+x.kind,{title:'\u2068'+x.title+'\u2069',n:many?x.n-1:x.n})));
+if(x.text)who.append(autoText('p','quote',x.text));
+who.append(el('small','',since(x.time)));
+row.append(pic,who,icon(kind.icon));
+return row;
+}
+
+async function loadNotices(ticket){
+const msg=$('noticesMsg');
+$('noticeList').replaceChildren();
+msg.textContent=t('common.loading');
+try{
+const d=await profileApi('/api/notices');
+if(ticket!==profileRequest)return;
+msg.textContent=d.notices.length?'':t('notices.none');
+$('noticeList').replaceChildren(...d.notices.map(noticeRow));
+setNotices(0);
+fetch('/api/notices',sendJson({until:d.now})).catch(()=>{});
+}catch(e){
+if(ticket===profileRequest)msg.textContent=e.message;
+}
+}
+
+$('noticesBack').onclick=()=>{if(history.length>1)history.back();else closeProfile();};
+
 // يمسح بيانات الحساب السابق من الصفحة
 function clearFriends(){
 friendsRequest++;
 searchRequest++;
 setNews(0);
+setNotices(0);
+$('noticeList').replaceChildren();
 clearDm();
 $('searchForm').reset();
 $('searchSubmit').disabled=false;
@@ -1256,6 +1322,8 @@ if(!r.ok)return;
 const d=await r.json();
 setNews(d.news);
 setInvites(d.invites);
+if(d.notices>noticesLeft&&$('notices').hidden)toast(t('notices.new'));
+setNotices(d.notices);
 }catch(e){}
 }
 
@@ -1649,7 +1717,7 @@ const all=location.hash==='#posts';
 $('posts').hidden=!one&&!all;
 if(!one){
 post=null;
-if(/^#(posts|profile|u\/.+)$/.test(location.hash))backTo=location.hash;
+if(/^#(posts|profile|notices|u\/.+)$/.test(location.hash))backTo=location.hash;
 }
 if(!one&&!all)return;
 toggleDrawer(false);
@@ -3861,7 +3929,7 @@ else if(!$('server').hidden)location.hash='#servers';
 else if(!$('members').hidden)$('membersBack').click();
 else if(!$('channel').hidden)$('channelBack').click();
 else if(!$('settings').hidden||!$('library').hidden)location.hash='#profile';
-else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden||!$('servers').hidden)closeProfile();
+else if(!$('notices').hidden||!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden||!$('servers').hidden)closeProfile();
 else toggleDrawer(false);
 });
 

@@ -17,6 +17,8 @@ const ADMIN_LOGIN_FAILS=5;
 const ADMIN_LOGIN_BLOCK=15*MINUTE;
 const USERS_SHOWN=500;
 const PREVIEW_MAX=300;
+const NOTICES_SHOWN=30;
+const NOTICES_NEW=7*24*60*MINUTE; // من لم يفتح الإشعارات أبداً: ما قبل هذه المدة لا يُعدّ جديداً
 const DEFAULT_RANK='عضو';
 const SESSION_DAYS=30;
 const DAY=24*60*MINUTE;
@@ -424,7 +426,7 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile,has_code:await codeState(env,user.id),...more},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),notices:await noticeCount(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile,has_code:await codeState(env,user.id),...more},200,headers);
 }
 
 async function register(request,env){
@@ -1403,7 +1405,77 @@ return n;
 async function getNews(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
-return json({news:await newsCount(env,user.id),invites:await inviteNews(env,user.id)},200);
+return json({news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),notices:await noticeCount(env,user.id)},200);
+}
+
+/* ---------- الإشعارات ----------
+لا نحفظ الإشعارات، بل نقرأها من الجداول الأصلية، فما حُذف أو أُخفي يختفي من هنا وحده.
+notice_reads يحفظ آخر مرة فتح فيها المستخدم الصفحة: التفاصيل في migrations/0013_notices.sql */
+
+const NOTICE_PERSON='a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,a.rank,'+verifiedOf('a');
+
+// ?1 = المستخدم، ?2 = الأحدث من هذا الوقت فقط. كل استعلام يرجع user_id صاحب الفعل والوقت time
+const NOTICES={
+comment:`SELECT c.user_id,c.created_at AS time,p.id AS target,p.title,substr(c.text,1,100) AS text,1 AS n FROM posts p JOIN comments c ON c.post_id=p.id
+WHERE p.user_id=?1 AND c.user_id<>?1 AND c.created_at>?2`,
+// إعجابات المنشور الواحد إشعار واحد. SQLite يأخذ user_id من صف MAX نفسه
+like:`SELECT l.user_id,MAX(l.created_at) AS time,p.id AS target,p.title,NULL AS text,COUNT(*) AS n FROM posts p JOIN likes l ON l.post_id=p.id
+WHERE p.user_id=?1 AND l.user_id<>?1 AND l.created_at>?2 GROUP BY p.id`,
+remix:`SELECT q.user_id,q.created_at AS time,q.id AS target,q.title,NULL AS text,1 AS n FROM posts p JOIN posts q ON q.remix_of=p.id
+WHERE p.user_id=?1 AND q.user_id<>?1 AND q.created_at>?2 AND ${visible('q')}`,
+request:"SELECT f.requester_id AS user_id,f.created_at AS time,NULL AS target,NULL AS title,NULL AS text,1 AS n FROM friendships f WHERE f.addressee_id=?1 AND f.status='pending' AND f.created_at>?2",
+message:`SELECT m.sender_id AS user_id,MAX(m.created_at) AS time,NULL AS target,NULL AS title,substr(m.text,1,100) AS text,COUNT(*) AS n FROM messages m
+WHERE m.receiver_id=?1 AND m.read_at IS NULL AND m.created_at>?2 AND EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted'
+AND ((f.requester_id=?1 AND f.addressee_id=m.sender_id) OR (f.requester_id=m.sender_id AND f.addressee_id=?1))) GROUP BY m.sender_id`,
+invite:'SELECT i.created_by AS user_id,i.created_at AS time,NULL AS target,s.name AS title,NULL AS text,1 AS n FROM invites i JOIN servers s ON s.id=i.server_id WHERE i.user_id=?1 AND i.created_at>?2'
+};
+
+const noticesDb={
+// خلل نوع واحد لا يخفي بقية الأنواع
+list:async(env,userId,since)=>(await Promise.all(Object.entries(NOTICES).map(async([kind,query])=>{
+try{
+const rows=(await env.DB.prepare(`SELECT x.*,${NOTICE_PERSON} FROM (${query} ORDER BY time DESC LIMIT ?3) x LEFT JOIN profiles a ON a.user_id=x.user_id`).bind(userId,since,NOTICES_SHOWN).all()).results;
+return rows.map(r=>({...r,kind}));
+}catch(e){
+console.error(e);
+return [];
+}
+}))).flat().sort((a,b)=>b.time-a.time),
+seenAt:async(env,userId)=>{
+const r=await env.DB.prepare('SELECT seen_at FROM notice_reads WHERE user_id=?1').bind(userId).first();
+return r?r.seen_at:Date.now()-NOTICES_NEW;
+},
+see:(env,userId,time)=>env.DB.prepare('INSERT INTO notice_reads (user_id,seen_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET seen_at=max(seen_at,excluded.seen_at)').bind(userId,time).run()
+};
+
+// 0 إذا تعذّرت المعرفة (أو لم يُنشأ الجدول بعد)، فلا تتعطل بقية الصفحة
+async function noticeCount(env,userId){
+try{
+return (await noticesDb.list(env,userId,await noticesDb.seenAt(env,userId))).length;
+}catch(e){
+console.error(e);
+return 0;
+}
+}
+
+async function getNotices(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const now=Date.now();
+let seen=now;
+try{seen=await noticesDb.seenAt(env,user.id);}catch(e){console.error(e);}
+const list=(await noticesDb.list(env,user.id,0)).slice(0,NOTICES_SHOWN);
+return json({now,notices:list.map(r=>({kind:r.kind,time:r.time,fresh:r.time>seen,target:r.target,title:r.title,text:r.text,n:r.n,who:authorView(r)}))},200);
+}
+
+// until هو وقت القائمة التي رآها المستخدم، فما وصل بعدها يبقى جديداً
+async function seeNotices(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,200);
+if(!d||!Number.isSafeInteger(d.until)||d.until<0)return fail(400,'badData');
+await noticesDb.see(env,user.id,Math.min(d.until,Date.now()));
+return json({ok:true},200);
 }
 
 // لكل عمليات الرسائل: دخول + صداقة مقبولة
@@ -2274,6 +2346,7 @@ const ROUTES={
 '/api/cover':{GET:getCover},
 '/api/friends':{GET:getFriends,POST:changeFriend},
 '/api/friends/news':{GET:getNews},
+'/api/notices':{GET:getNotices,POST:seeNotices},
 '/api/messages':{GET:getMessages,POST:sendMessageTo},
 '/api/friends/status':{GET:friendStatus},
 '/api/users/search':{GET:searchUsers},
