@@ -94,7 +94,20 @@ setNews(account.news);
 setInvites(account.invites);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
+if(account.warning)showWarning(account.warning);
 }
+
+// تحذير الإدارة يظهر مرة واحدة، ثم نخبر السيرفر حتى يمسحه
+function showWarning(text){
+$('warningText').textContent=text;
+if(!$('warning').open)$('warning').showModal();
+fetch('/api/warning',sendJson({text})).catch(()=>{});
+}
+
+$('warningOk').onclick=()=>$('warning').close();
+
+// يرجع رسالة الحظر إذا كان الحساب محظوراً من التطبيق
+function banMessage(d,status){return d&&d.error&&d.error.code==='BANNED'?serverFault(d,status).message:'';}
 
 $('authSwitch').onclick=()=>setMode(!registering);
 
@@ -242,6 +255,10 @@ try{
 const r=await fetch('/api/me');
 if(r.ok)enter(await r.json());
 else if(r.status===401)showAuth();
+else{
+const banned=banMessage(await r.json().catch(()=>({})),r.status);
+if(banned)askLogin(banned);
+}
 }catch(e){}
 }
 
@@ -249,6 +266,24 @@ else if(r.status===401)showAuth();
 
 const nameOf=p=>p.display_name||t('common.noName');
 const RANKS={'عضو':'rank.member'}; // الرتبة كما هي محفوظة في القاعدة ← مفتاحها
+
+function tick(){
+const s=icon('verified');
+s.setAttribute('class','tick');
+s.removeAttribute('aria-hidden');
+s.setAttribute('role','img');
+s.setAttribute('aria-label',t('common.verified'));
+return s;
+}
+
+// الاسم ومعه العلامة الزرقاء والرتبة. الرتبة الافتراضية "عضو" تظهر في الملف الشخصي فقط
+function nameTag(p){
+const b=el('b','named');
+b.append(autoText('span','',nameOf(p)));
+if(p.verified)b.append(tick());
+if(p.rank&&!Object.hasOwn(RANKS,p.rank))b.append(autoText('span','rank',p.rank));
+return b;
+}
 let profile=null;
 let profileRequest=0;
 
@@ -379,6 +414,7 @@ drawCover($('pCover'),p);
 $('shareProfile').hidden=false;
 $('shareProfile').onclick=()=>shareLink('#u/'+p.public_id,nameOf(p));
 $('pName').textContent=nameOf(p);
+if(p.verified)$('pName').append(' ',tick());
 $('pLevel').textContent=p.level;
 drawStats('–','–');
 $('pRank').textContent=Object.hasOwn(RANKS,p.rank)?t(RANKS[p.rank]):p.rank;
@@ -526,6 +562,8 @@ throw fault('error.offline');
 }
 const d=await r.json().catch(()=>({}));
 if(r.status===401)askLogin(t(user?'auth.expired':'error.signInFirst'));
+const banned=banMessage(d,r.status);
+if(banned)askLogin(banned);
 if(!r.ok)throw serverFault(d,r.status);
 return d;
 }
@@ -689,9 +727,7 @@ a.href='#u/'+p.public_id;
 const pic=el('span','avatar');
 drawAvatar(pic,p);
 const who=el('span','who');
-const name=el('b','',nameOf(p));
-name.dir='auto';
-who.append(name,el('small','level',t('common.level',{level:p.level})));
+who.append(nameTag(p),el('small','level',t('common.level',{level:p.level})));
 a.append(pic,who);
 return a;
 }
@@ -723,10 +759,8 @@ a.href='#chat/'+p.public_id;
 const pic=el('span','avatar');
 drawAvatar(pic,p);
 const who=el('span','who');
-const name=el('b','',nameOf(p));
-name.dir='auto';
 const text=el('span','lastline',p.last?(p.last.mine?t('dm.mine',{text:p.last.text}):p.last.text):t('dm.start'));
-who.append(name,text);
+who.append(nameTag(p),text);
 const side=el('span','side');
 if(p.last)side.appendChild(el('small','',since(p.last.created_at)));
 if(p.last&&p.last.unread){
@@ -1077,11 +1111,9 @@ function fillAuthor(a,p,time){
 const pic=el('span','avatar');
 drawAvatar(pic,p);
 const who=el('span','who');
-const name=el('b','',nameOf(p));
-name.dir='auto';
 const line=el('small');
 line.append(el('span','level',t('common.level',{level:p.level})),' · '+since(time));
-who.append(name,line);
+who.append(nameTag(p),line);
 a.replaceChildren(pic,who);
 if(p.public_id)a.href='#u/'+p.public_id;
 else a.removeAttribute('href');
@@ -2996,7 +3028,7 @@ drawAvatar(pic,m.author);
 if(m.author.public_id)pic.href='#u/'+m.author.public_id;
 pic.setAttribute('aria-label',nameOf(m.author));
 const by=el('div','by');
-by.append(autoText('b','',nameOf(m.author)));
+by.append(nameTag(m.author));
 if(isMod(m.role))by.append(el('span','role',t('role.'+m.role)));
 by.append(el('small','',when(m.created_at)));
 box.append(pic,by);
@@ -3518,6 +3550,11 @@ if(level)setLevel(level);
 
 if(!res.ok){
 const d=await res.json().catch(()=>({}));
+const banned=banMessage(d,res.status);
+if(banned){
+askLogin(banned);
+throw new Error('AUTH');
+}
 // خطأ من Gemini نفسه: نصه إنجليزي دائماً، فيبقى للمطوّر والمستخدم يرى رسالة بلغته
 if(!d.error||!d.error.key){
 console.error(d);
