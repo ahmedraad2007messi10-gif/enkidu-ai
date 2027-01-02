@@ -53,6 +53,14 @@ const STORY_DRAFT_LIFE=15*60*1000; // مهلة إكمال رفع الصورة أ
 const PART_MAX=1000000; // حروف base64 بالقطعة الواحدة، لأن صف D1 لا يتجاوز 2MB
 const MEDIA_PARTS={'image/jpeg':1,'video/mp4':9,'video/webm':9}; // أقصى عدد قطع لكل نوع
 const MEDIA_TOTAL=200; // مجموع قطع كل القصص الحية (200MB)، حتى لا تمتلئ قاعدة التطبيق
+const MB=1024*1024;
+const UPLOADS_PER_DAY=30;
+const UPLOAD_GAP=5; // ثوانٍ بين كل رفع والذي بعده
+const MEDIA_QUOTA=200*MB; // مساحة كل حساب
+const MEDIA_SPACE=900*MB; // مساحة كل التطبيق. الخطة المجانية في KV حدها 1GB
+const MEDIA_MAX={image:5*MB,video:25*MB,file:10*MB}; // KV لا يقبل أكثر من 25MB للملف
+const UPLOAD_LIFE=60*MINUTE; // رفع لم يكتمل خلالها يُحذف
+const TEXT_SNIFF=64*1024; // ما يُفحص من ملف txt
 const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
@@ -1386,6 +1394,9 @@ return fail(409,'friendChanged');
 
 // ?1 = المستخدم الحالي، ?2 = الطرف الآخر
 const TALK='min(m.sender_id,m.receiver_id)=min(?1,?2) AND max(m.sender_id,m.receiver_id)=max(?1,?2)';
+const ARE_FRIENDS="EXISTS(SELECT 1 FROM friendships f WHERE f.status='accepted' AND min(f.requester_id,f.addressee_id)=min(?1,?2) AND max(f.requester_id,f.addressee_id)=max(?1,?2))";
+// آخر رسالة أرسلتها في الوقت ?4، لربطها بمرفقها داخل العملية نفسها
+const LAST_MESSAGE=`(SELECT m.id FROM messages m WHERE ${TALK} AND m.sender_id=?1 AND m.created_at=?4 ORDER BY m.id DESC LIMIT 1)`;
 
 const messagesDb={
 threads:async(env,me)=>(await env.DB.prepare(`SELECT p.public_id,m.text,m.created_at,m.sender_id=?1 AS mine,
@@ -1404,8 +1415,40 @@ seen:async(env,me,other)=>{
 const r=await env.DB.prepare('SELECT m.id FROM messages m WHERE '+TALK+' AND m.sender_id=?1 AND m.read_at IS NOT NULL ORDER BY m.id DESC LIMIT 1').bind(me,other).first();
 return r?r.id:0;
 },
-send:(env,me,other,text)=>env.DB.prepare('INSERT INTO messages (sender_id,receiver_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(me,other,text,Date.now()).run()
+send:(env,me,other,text)=>env.DB.prepare('INSERT INTO messages (sender_id,receiver_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(me,other,text,Date.now()).run(),
+// نسخة من عمل بمكتبتي. الرسالة والنسخة بعملية واحدة
+shareWork:async(env,me,other,work)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare(`INSERT INTO messages (sender_id,receiver_id,text,created_at) SELECT ?1,?2,?5||w.title,?4 FROM works w WHERE w.id=?3 AND w.user_id=?1 AND ${ARE_FRIENDS} RETURNING text`).bind(me,other,work,now,WORK_MARK),
+env.DB.prepare(`INSERT INTO message_works (message_id,type,title,content) SELECT m.id,w.type,w.title,w.content FROM messages m JOIN works w ON w.id=?3 AND w.user_id=?1
+WHERE m.id=${LAST_MESSAGE} ON CONFLICT DO NOTHING`).bind(me,other,work,now)
+]);
+return r[0].results[0]||null;
+},
+work:(env,me,other,id)=>env.DB.prepare('SELECT x.type,x.content FROM messages m JOIN message_works x ON x.message_id=m.id WHERE m.id=?3 AND '+TALK).bind(me,other,id).first(),
+// العدّاد يخبر الجهاز الآخر أن رسالة حُذفت، مثل removals في القنوات
+removals:async(env,me,other)=>{
+try{
+return await env.DB.prepare('SELECT count FROM message_removals WHERE low_id=min(?1,?2) AND high_id=max(?1,?2)').bind(me,other).first('count')||0;
+}catch(e){
+if(!noTable(e,'message_removals'))throw e;
+return 0;
+}
+},
+// كل شخص يحذف رسائله فقط
+remove:async(env,me,other,id)=>(await env.DB.batch([
+env.DB.prepare(COUNT_REMOVAL+'m.id=?1 AND m.sender_id=?2 AND m.receiver_id=?3'+COUNT_MORE).bind(id,me,other),
+env.DB.prepare('DELETE FROM messages WHERE id=?1 AND sender_id=?2 AND receiver_id=?3 RETURNING id').bind(id,me,other)
+]))[1].results.length>0,
+// dm- يميز رسائل الأصدقاء عن رسائل القنوات في جدول البلاغات. يُبلَّغ عن رسالة وصلتني فقط
+report:(env,me,other,id,reason,media)=>env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
+SELECT ?5,COALESCE(?6,'dm-'||m.id),m.sender_id,?4,?1,substr(COALESCE(?7,m.text),1,?9),?8 FROM messages m WHERE m.id=?3 AND m.receiver_id=?1 AND m.sender_id=?2
+${REPORT_AGAIN} RETURNING id`).bind(me,other,id,reason,...reportTarget(media),Date.now(),PREVIEW_MAX).first()
 };
+
+const COUNT_REMOVAL='INSERT INTO message_removals (low_id,high_id,count) SELECT min(m.sender_id,m.receiver_id),max(m.sender_id,m.receiver_id),1 FROM messages m WHERE ';
+const COUNT_MORE=' ON CONFLICT (low_id,high_id) DO UPDATE SET count=count+1';
 
 // رقم الشارة على خانة الأصدقاء: طلبات الصداقة + المحادثات غير المقروءة
 async function newsCount(env,userId){
@@ -1664,7 +1707,8 @@ more=found.length>MESSAGES_PAGE;
 rows=found.slice(0,MESSAGES_PAGE).reverse();
 }
 if(rows.some(m=>!m.mine))await messagesDb.read(env,me,other,rows[rows.length-1].id);
-return json({messages:rows.map(m=>({...m,mine:!!m.mine})),more,seen:await messagesDb.seen(env,me,other)},200);
+const messages=await withWorks(env,await withMedia(env,'message_id',rows.map(m=>({...m,mine:!!m.mine}))));
+return json({messages,more,seen:await messagesDb.seen(env,me,other),removals:await messagesDb.removals(env,me,other)},200);
 });
 
 const sendMessageTo=withFriend(async(request,env,me,other)=>{
@@ -1684,6 +1728,342 @@ throw e;
 waitUntil(push(request,env,me,other,'message',{text}));
 return json({ok:true},201);
 });
+
+const sendMediaTo=withFriend((request,env,me,other)=>upload(request,env,me,{
+post:async(id,text)=>{
+const sent=await mediaDb.sendToFriend(env,me,other,id,text);
+if(sent)waitUntil(push(request,env,me,other,'message',{text}));
+return sent;
+},
+refused:()=>fail(403,'notFriends',{},'NOT_FRIENDS')
+}));
+
+const sendWorkTo=withFriend(async(request,env,me,other)=>{
+const d=await readJson(request,500);
+if(!d||!Number.isSafeInteger(d.work_id))return fail(400,'badData');
+const made=await shareOnce(env,me,()=>messagesDb.shareWork(env,me,other,d.work_id));
+if(made instanceof Response)return made;
+if(!made)return fail(404,'noWork');
+waitUntil(push(request,env,me,other,'message',{text:made.text}));
+return json({ok:true},201);
+});
+
+const getMessageWork=withFriend(async(request,env,me,other)=>{
+const id=numberFrom(request,'message');
+const work=id!==null&&await messagesDb.work(env,me,other,id);
+return work?json(work,200):fail(404,'workGone');
+});
+
+const deleteMessage=withFriend(async(request,env,me,other)=>{
+const id=numberFrom(request,'message');
+if(id===null||!await messagesDb.remove(env,me,other,id))return fail(404,'noMessage');
+waitUntil(sweepMedia(env));
+return json({ok:true},200);
+});
+
+const reportMessage=withFriend(async(request,env,me,other)=>{
+const id=numberFrom(request,'message');
+const reason=await readReason(request);
+if(reason instanceof Response)return reason;
+return id!==null&&await messagesDb.report(env,me,other,id,reason,await mediaDb.of(env,'message_id',id))?json({ok:true},201):fail(404,'noMessage');
+});
+
+async function readReason(request){
+const d=await readJson(request,10000);
+if(!d||typeof d.reason!=='string')return fail(400,'badData');
+const reason=oneLine(d.reason),length=[...reason].length;
+return length<3||length>300?fail(400,'report'):reason;
+}
+
+/* ---------- وسائط الرسائل ----------
+الملف نفسه في Cloudflare KV (الربط MEDIA)، وبياناته فقط في جدول media: التفاصيل في migrations/0015_media.sql
+المسار: يُحجز الصف (ready=0) ← يُرفع الملف ← تُضاف الرسالة ويُربط بها الصف بعملية واحدة.
+حذف الرسالة بأي طريقة (أو القناة أو السيرفر أو الحساب) يفك الربط، ثم تحذف sweepMedia الملف من KV.
+لا يوجد رابط عام: كل تحميل يمر من getMedia التي تتحقق من العضوية */
+
+const MEDIA_TYPES={
+'image/jpeg':{kind:'image',ext:['jpg','jpeg']},
+'image/png':{kind:'image',ext:['png']},
+'image/webp':{kind:'image',ext:['webp']},
+'image/gif':{kind:'image',ext:['gif']},
+'video/mp4':{kind:'video',ext:['mp4']},
+'video/webm':{kind:'video',ext:['webm']},
+'application/pdf':{kind:'file',ext:['pdf']},
+'text/plain':{kind:'file',ext:['txt']}
+};
+const MP4_BRANDS=/^(isom|iso\d|mp4\d|avc1|M4V |M4VP|MSNV|NDSC|NDSH|mmp4|dash|cmfc|f4v |3g[p2]\w)$/;
+// النص المحفوظ مع الرسالة، ويظهر في قائمة المحادثات والإشعارات بكل اللغات
+const MEDIA_MARK={image:'📷 ',video:'🎬 ',file:'📎 '};
+const WORK_MARK='🎮 ';
+const MEDIA_LABEL={image:'صورة',video:'فيديو',file:'ملف'}; // للإدارة
+
+// [النوع، الرقم، المعاينة] للبلاغ. null تعني بيانات الرسالة نفسها
+function reportTarget(media){
+return media?['media',media.id,MEDIA_LABEL[media.kind]+': '+media.name]:['message',null,null];
+}
+
+// ?1 = المرسل، ?5 = الملف. يُكتب داخل إضافة الرسالة، فلا يُرسل ملف لحساب حُظر أثناء الرفع
+const MAY_POST='EXISTS(SELECT 1 FROM media d JOIN users u ON u.id=d.owner_id WHERE d.id=?5 AND d.owner_id=?1 AND d.ready=0 AND u.banned=0)';
+
+const mediaDb={
+// فحص المساحة والحجز بأمر واحد، فلا يتجاوزها طلبان متزامنان
+reserve:async(env,owner,m)=>await env.DB.prepare(`INSERT INTO media (id,owner_id,object_key,kind,mime,name,size,created_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8
+WHERE (SELECT COALESCE(SUM(size),0) FROM media WHERE owner_id=?2)+?7<=?9 AND (SELECT COALESCE(SUM(size),0) FROM media)+?7<=?10 RETURNING id`).bind(m.id,owner,m.key,m.kind,m.mime,m.name,m.size,Date.now(),MEDIA_QUOTA,MEDIA_SPACE).first()!==null,
+used:(env,owner)=>env.DB.prepare('SELECT COALESCE(SUM(size),0) AS n FROM media WHERE owner_id=?1').bind(owner).first('n'),
+sendToChannel:async(env,me,channel,id,text)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare(`INSERT INTO channel_messages (channel_id,user_id,text,created_at) SELECT ?2,?1,?3,?4 WHERE ${IN_CHANNEL} AND ${MAY_POST} RETURNING id`).bind(me,channel,text,now,id),
+env.DB.prepare(`UPDATE media SET ready=1,channel_message_id=(SELECT m.id FROM channel_messages m WHERE m.channel_id=?2 AND m.user_id=?1 AND m.created_at=?4 ORDER BY m.id DESC LIMIT 1) WHERE id=?3 AND owner_id=?1 AND ready=0`).bind(me,channel,id,now)
+]);
+return r[0].results.length>0;
+},
+sendToFriend:async(env,me,other,id,text)=>{
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare(`INSERT INTO messages (sender_id,receiver_id,text,created_at) SELECT ?1,?2,?3,?4 WHERE ${ARE_FRIENDS} AND ${MAY_POST} RETURNING id`).bind(me,other,text,now,id),
+env.DB.prepare(`UPDATE media SET ready=1,message_id=${LAST_MESSAGE} WHERE id=?3 AND owner_id=?1 AND ready=0`).bind(me,other,id,now)
+]);
+return r[0].results.length>0;
+},
+// من يحق له التحميل؟ عضو السيرفر الذي فيه القناة، أو أحد طرفي محادثة بين صديقين
+visible:(env,me,id)=>env.DB.prepare(`SELECT d.object_key,d.kind,d.mime,d.name,d.size FROM media d WHERE d.id=?2 AND d.ready=1 AND (
+EXISTS(SELECT 1 FROM channel_messages m JOIN channels c ON c.id=m.channel_id JOIN server_members b ON b.server_id=c.server_id WHERE m.id=d.channel_message_id AND b.user_id=?1)
+OR EXISTS(SELECT 1 FROM messages m JOIN friendships f ON f.status='accepted' AND min(f.requester_id,f.addressee_id)=min(m.sender_id,m.receiver_id) AND max(f.requester_id,f.addressee_id)=max(m.sender_id,m.receiver_id)
+WHERE m.id=d.message_id AND (m.sender_id=?1 OR m.receiver_id=?1)))`).bind(me,id).first(),
+// column اسم ثابت من الكود: channel_message_id أو message_id
+of:async(env,column,message)=>{
+try{
+return await env.DB.prepare(`SELECT id,kind,name FROM media WHERE ${column}=?1 AND ready=1`).bind(message).first();
+}catch(e){
+if(!noTable(e,'media'))throw e;
+return null;
+}
+},
+drop:(env,id)=>env.DB.prepare('DELETE FROM media WHERE id=?1').bind(id).run()
+};
+
+// يضيف بيانات المرفق لرسائل القائمة. قبل إنشاء الجدول تبقى الرسائل تعمل بدون مرفقات
+async function withMedia(env,column,messages){
+if(!messages.length)return messages;
+let rows;
+try{
+rows=(await env.DB.prepare(`SELECT ${column} AS message,id,kind,name,size FROM media WHERE ${column} IN (SELECT value FROM json_each(?1)) AND ready=1`).bind(JSON.stringify(messages.map(m=>m.id))).all()).results;
+}catch(e){
+if(!noTable(e,'media'))throw e;
+return messages;
+}
+const found=new Map(rows.map(({message,...file})=>[message,file]));
+return messages.map(m=>found.has(m.id)?{...m,text:'',media:found.get(m.id)}:m);
+}
+
+async function withWorks(env,messages){
+if(!messages.length)return messages;
+let rows;
+try{
+rows=(await env.DB.prepare('SELECT message_id,type,title FROM message_works WHERE message_id IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(messages.map(m=>m.id))).all()).results;
+}catch(e){
+if(!noTable(e,'message_works'))throw e;
+return messages;
+}
+const found=new Map(rows.map(r=>[r.message_id,{type:r.type,title:r.title}]));
+return messages.map(m=>found.has(m.id)?{...m,text:'',work:found.get(m.id)}:m);
+}
+
+// يحذف من KV كل ملف لم تعد له رسالة، ثم صفه. KV يحذف ملفاً ملفاً، لذلك 100 في كل مرة والباقي بعد دقيقة.
+// الملف الذي فشل حذفه يبقى صفه ويُعاد لاحقاً
+async function sweepMedia(env){
+if(!env.MEDIA)return;
+try{
+const free='channel_message_id IS NULL AND message_id IS NULL AND (ready=1 OR created_at<?1)',old=Date.now()-UPLOAD_LIFE;
+const rows=(await env.DB.prepare(`SELECT id,object_key FROM media WHERE ${free} LIMIT 100`).bind(old).all()).results;
+if(!rows.length)return;
+const done=await Promise.allSettled(rows.map(r=>env.MEDIA.delete(r.object_key)));
+const gone=rows.filter((r,i)=>done[i].status==='fulfilled').map(r=>r.id);
+if(gone.length<rows.length)console.error('media delete',done.find(d=>d.status==='rejected').reason);
+await env.DB.prepare(`DELETE FROM media WHERE ${free} AND id IN (SELECT value FROM json_each(?2))`).bind(old,JSON.stringify(gone)).run();
+}catch(e){
+if(!noTable(e,'media'))console.error(e);
+}
+}
+
+// اسم نظيف وامتداد مسموح، أو null
+function mediaName(raw){
+const m=oneLine(raw).match(/^(.*)\.([a-z0-9]{1,5})$/i);
+const ext=m&&m[2].toLowerCase();
+if(!ext||!Object.values(MEDIA_TYPES).some(x=>x.ext.includes(ext)))return null;
+const base=[...m[1].replace(/[\\/:*?"<>|%]/g,'_')].slice(0,80).join('').trim()||'file';
+return {name:base+'.'+ext,ext};
+}
+
+// النوع الحقيقي من أول بايتات الملف، أو null. ملف txt بلا بصمة، فنتأكد أنه نص وليس صفحة ولا كوداً تنفيذياً
+function realType(b,ext){
+const text=String.fromCharCode(...b.subarray(0,1024)); // حرف لكل بايت. لا تستخدم TextDecoder('latin1') لأنه يغيّر بعض البايتات
+if(text.startsWith('\xff\xd8\xff'))return 'image/jpeg';
+if(text.startsWith('\x89PNG\r\n\x1a\n'))return 'image/png';
+if(/^GIF8[79]a/.test(text))return 'image/gif';
+if(/^RIFF[^]{4}WEBPVP8[ LX]/.test(text))return 'image/webp';
+if(text.slice(4,8)==='ftyp'&&MP4_BRANDS.test(text.slice(8,12)))return 'video/mp4';
+if(text.startsWith('\x1aE')&&b[2]===0xDF&&b[3]===0xA3&&text.slice(0,64).includes('webm'))return 'video/webm';
+if(text.startsWith('%PDF-'))return 'application/pdf';
+if(ext!=='txt'||b.some(c=>c<32&&c!==9&&c!==10&&c!==12&&c!==13))return null;
+const start=new TextDecoder().decode(b.subarray(0,1024)).trimStart();
+return /^(<(!doctype|!--|html|head|body|script|style|svg|iframe|\?xml|\?php)|#!)/i.test(start)?null:'text/plain';
+}
+
+// يقرأ أول الملف فقط، والبقية تمر إلى KV مباشرة دون أن تُجمع في الذاكرة
+async function readHead(body){
+const reader=body.getReader(),chunks=[];
+let length=0,ended=false;
+while(length<TEXT_SNIFF){
+const {done,value}=await reader.read();
+if(done){ended=true;break;}
+chunks.push(value);
+length+=value.length;
+}
+reader.releaseLock();
+const head=new Uint8Array(length);
+let at=0;
+for(const c of chunks){head.set(c,at);at+=c.length;}
+return {head,ended};
+}
+
+// FixedLengthStream يرفض الملف إذا اختلف حجمه عن المعلن، فلا يمكن تجاوز الحصة بحجم كاذب
+async function putFile(env,m,body,{head,ended}){
+const {readable,writable}=new FixedLengthStream(m.size);
+const feed=async()=>{
+const writer=writable.getWriter();
+try{
+await writer.write(head);
+if(ended)await writer.close();
+}catch(e){
+writer.abort(e).catch(()=>{});
+throw e;
+}
+writer.releaseLock();
+if(!ended)await body.pipeTo(writable);
+};
+const put=env.MEDIA.put(m.key,readable);
+try{
+await Promise.all([put,feed()]);
+}catch(e){
+await put.catch(()=>{}); // ننتظر نهاية الحفظ، وإلا قد يُكتب الملف بعد أن نحذفه
+throw e;
+}
+}
+
+/* يرفع ملفاً واحداً ويرسله. to.post يضيف الرسالة ويرجع false إذا لم يعد صاحبها عضواً أو صديقاً.
+العضوية فُحصت قبل الوصول إلى هنا، وتُفحص مرة ثانية داخل إضافة الرسالة */
+async function upload(request,env,me,to){
+if(!env.MEDIA)return fail(503,'mediaOff');
+const size=Number(request.headers.get('content-length'));
+if(!request.body||!Number.isSafeInteger(size)||size<1)return fail(400,'badData');
+if(size>MEDIA_MAX.video)return fail(413,'mediaTooBig',{max:MEDIA_MAX.video/MB});
+const named=mediaName(new URL(request.url).searchParams.get('name')||'');
+if(!named)return fail(415,'mediaType');
+if(!await limitsDb.take(env,'upload:'+me,UPLOAD_GAP*1000,1))return fail(429,'mediaWait',{seconds:UPLOAD_GAP},'UPLOAD_WAIT');
+const day='media:'+today();
+if(!await db.takeMessage(env,me,day,UPLOADS_PER_DAY))return fail(429,'mediaLimit',{limit:UPLOADS_PER_DAY},'UPLOAD_LIMIT');
+// waitUntil حتى يكتمل التنظيف إذا ألغى المستخدم الرفع وانقطع الاتصال
+const work=store(request,env,me,{...named,size},to).catch(e=>{
+if(noTable(e,'media'))return fail(503,'mediaOff');
+if(e instanceof Response)return e; // رد الحظر من protect
+console.error(e);
+return fail(502,'mediaFailed');
+}).then(async r=>{
+if(!r.ok)await db.returnMessage(env,me,day); // الفاشل لا يُحسب
+return r;
+});
+waitUntil(work);
+return work;
+}
+
+async function store(request,env,me,{name,ext,size},to){
+const start=await readHead(request.body);
+const mime=realType(start.head.subarray(0,TEXT_SNIFF),ext);
+if(!mime||!MEDIA_TYPES[mime].ext.includes(ext))return fail(415,'mediaType');
+const {kind}=MEDIA_TYPES[mime];
+if(size>MEDIA_MAX[kind])return fail(413,'mediaTooBig',{max:MEDIA_MAX[kind]/MB});
+await protect(env,(await loadSettings(env)).rules,me,name,false);
+const id=randomHex(8);
+const m={id,key:randomHex(24),kind,mime,name,size};
+if(!await mediaDb.reserve(env,me,m))return await mediaDb.used(env,me)+size>MEDIA_QUOTA
+?fail(409,'mediaQuota',{max:MEDIA_QUOTA/MB},'MEDIA_QUOTA'):fail(507,'mediaFull',{},'MEDIA_FULL');
+let sent=false;
+try{
+await putFile(env,m,request.body,start);
+sent=await to.post(id,MEDIA_MARK[kind]+name);
+}finally{
+if(!sent){
+await env.MEDIA.delete(m.key);
+await mediaDb.drop(env,id);
+}
+}
+return sent?json({ok:true},201):to.refused();
+}
+
+// bytes=a-b أو bytes=a- أو bytes=-n. يرجع null للملف كاملاً، وfalse إذا كان خارج الملف. مشغّل الفيديو يحتاجه
+function rangeOf(request,size){
+const m=(request.headers.get('range')||'').match(/^bytes=(\d{0,15})-(\d{0,15})$/);
+if(!m||(!m[1]&&!m[2]))return null;
+const start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
+const end=m[1]&&m[2]?Math.min(Number(m[2]),size-1):size-1;
+return start<=end?{start,end}:false;
+}
+
+// KV يرجع الملف كاملاً دائماً، فنمرر الجزء المطلوب منه ونتوقف عند نهايته
+function cut(file,start,end){
+const {readable,writable}=new FixedLengthStream(end-start+1);
+const copy=async()=>{
+const reader=file.getReader(),writer=writable.getWriter();
+try{
+for(let at=0;at<=end;){
+const {done,value}=await reader.read();
+if(done)throw new Error('media: short file');
+if(at+value.length>start)await writer.write(value.subarray(Math.max(0,start-at),end+1-at));
+at+=value.length;
+}
+await writer.close();
+}catch(e){
+await writer.abort(e).catch(()=>{}); // أغلق المستخدم الفيديو قبل نهايته
+}
+await reader.cancel().catch(()=>{});
+};
+waitUntil(copy());
+return readable;
+}
+
+function disposition(m){
+const star=encodeURIComponent(m.name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+return `${m.kind==='file'?'attachment':'inline'}; filename="enkidu.${MEDIA_TYPES[m.mime].ext[0]}"; filename*=UTF-8''${star}`;
+}
+
+async function getMedia(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+if(!env.MEDIA)return fail(503,'mediaOff');
+const id=publicIdFrom(request);
+const m=id&&await mediaDb.visible(env,user.id,id);
+if(!m||!Object.hasOwn(MEDIA_TYPES,m.mime))return fail(404,'noMedia');
+const headers={
+'content-type':m.mime, // من القائمة المسموحة فقط
+'content-disposition':disposition(m),
+'x-content-type-options':'nosniff',
+'content-security-policy':'sandbox',
+'cache-control':'private, no-cache', // المتصفح يسأل كل مرة، فمن خرج من السيرفر لا يفتحه من جديد
+'etag':'"'+id+'"',
+'accept-ranges':'bytes'
+};
+if(request.headers.get('if-none-match')===headers.etag)return new Response(null,{status:304,headers});
+const range=rangeOf(request,m.size);
+if(range===false)return new Response(null,{status:416,headers:{...headers,'content-range':'bytes */'+m.size}});
+const length=range?range.end-range.start+1:m.size;
+const file=await env.MEDIA.get(m.object_key,'stream');
+if(!file)return fail(404,'noMedia');
+headers['content-length']=String(length);
+if(range)headers['content-range']=`bytes ${range.start}-${range.end}/${m.size}`;
+return new Response(length===m.size?file.pipeThrough(new FixedLengthStream(m.size)):cut(file,range.start,range.end),{status:range?206:200,headers});
+}
 
 /* ---------- السيرفرات والقنوات ----------
 الجداول servers وserver_members وchannels وchannel_messages وserver_bans وinvites: التفاصيل في migrations/0007_servers.sql
@@ -1811,9 +2191,9 @@ if(gone)await env.DB.prepare('UPDATE channels SET removals=removals+1 WHERE id=?
 return gone;
 },
 // نسخة من النص تبقى مع البلاغ حتى لو حُذفت الرسالة
-report:(env,me,id,message,reason)=>env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
-SELECT 'message',m.id,m.user_id,?4,?1,substr(CASE WHEN m.work_type IS NULL THEN m.text ELSE m.work_title END,1,?6),?5 FROM channel_messages m WHERE m.id=?3 AND m.channel_id=?2 AND m.user_id<>?1
-${REPORT_AGAIN} RETURNING id`).bind(me,id,message,reason,Date.now(),PREVIEW_MAX).first()
+report:(env,me,id,message,reason,media)=>env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
+SELECT ?7,COALESCE(?8,m.id),m.user_id,?4,?1,substr(COALESCE(?9,CASE WHEN m.work_type IS NULL THEN m.text ELSE m.work_title END),1,?6),?5 FROM channel_messages m WHERE m.id=?3 AND m.channel_id=?2 AND m.user_id<>?1
+${REPORT_AGAIN} RETURNING id`).bind(me,id,message,reason,Date.now(),PREVIEW_MAX,...reportTarget(media)).first()
 };
 
 function randomHex(bytes){
@@ -1932,6 +2312,7 @@ return json({ok:true},200);
 
 const deleteServer=inServer('owner',async(request,env,{id})=>{
 await serversDb.remove(env,id);
+waitUntil(sweepMedia(env));
 return json({ok:true},200);
 });
 
@@ -2050,6 +2431,7 @@ return json({ok:true},200);
 
 const deleteChannel=inChannel('mod',async(request,env,{id})=>{
 await serversDb.removeChannel(env,id);
+waitUntil(sweepMedia(env));
 return json({ok:true},200);
 });
 
@@ -2083,10 +2465,10 @@ work:m.work_type?{type:m.work_type,title:m.work_title,gone:!m.has_copy&&!m.post_
 
 const getChannelMessages=inChannel('member',async(request,env,{me,id,channel})=>{
 const after=numberFrom(request,'after');
-if(after!==null)return json({messages:(await serversDb.after(env,me,id,after)).map(channelMessageView),removals:channel.removals},200);
+if(after!==null)return json({messages:await withMedia(env,'channel_message_id',(await serversDb.after(env,me,id,after)).map(channelMessageView)),removals:channel.removals},200);
 const found=await serversDb.before(env,me,id,numberFrom(request,'before')||Number.MAX_SAFE_INTEGER);
 return json({
-messages:found.slice(0,MESSAGES_PAGE).reverse().map(channelMessageView),
+messages:await withMedia(env,'channel_message_id',found.slice(0,MESSAGES_PAGE).reverse().map(channelMessageView)),
 more:found.length>MESSAGES_PAGE,
 removals:channel.removals,
 channel:{name:channel.name,server_id:channel.server_id,server_name:channel.server_name,role:channel.role}
@@ -2103,18 +2485,30 @@ if(!await takeWindow(env,me,'channel',60000,CHANNEL_MESSAGES_PER_MINUTE))return 
 return await serversDb.send(env,me,id,text)?json({ok:true},201):fail(403,'notMember',{},'NOT_MEMBER');
 });
 
-const shareToChannel=inChannel('member',async(request,env,{me,id})=>{
-const d=await readJson(request,500);
-const fromPost=!!d&&typeof d.post_id==='string'&&/^[0-9a-f]{16}$/.test(d.post_id);
-if(!d||(!fromPost&&!Number.isSafeInteger(d.work_id)))return fail(400,'badData');
+// حد المشاركة في الساعة للقنوات والأصدقاء معاً. المشاركة الفاشلة لا تُحسب
+async function shareOnce(env,me,share){
 const key=await takeWindow(env,me,'share',3600000,SHARES_PER_HOUR);
 if(!key)return fail(429,'shareLimit',{limit:SHARES_PER_HOUR},'SHARE_LIMIT');
 let made=null;
 try{
-made=await (fromPost?serversDb.sharePost(env,me,id,d.post_id):serversDb.shareWork(env,me,id,d.work_id));
+made=await share();
 }finally{
 if(!made)await db.returnMessage(env,me,key);
 }
+return made;
+}
+
+const sendChannelMedia=inChannel('member',(request,env,{me,id})=>upload(request,env,me,{
+post:(media,text)=>mediaDb.sendToChannel(env,me,id,media,text),
+refused:()=>fail(403,'notMember',{},'NOT_MEMBER')
+}));
+
+const shareToChannel=inChannel('member',async(request,env,{me,id})=>{
+const d=await readJson(request,500);
+const fromPost=!!d&&typeof d.post_id==='string'&&/^[0-9a-f]{16}$/.test(d.post_id);
+if(!d||(!fromPost&&!Number.isSafeInteger(d.work_id)))return fail(400,'badData');
+const made=await shareOnce(env,me,()=>fromPost?serversDb.sharePost(env,me,id,d.post_id):serversDb.shareWork(env,me,id,d.work_id));
+if(made instanceof Response)return made;
 return made?json({ok:true},201):fail(404,fromPost?'cannotShare':'noWork');
 });
 
@@ -2127,16 +2521,17 @@ return w&&w.content!==null?json(w,200):fail(404,'workGone');
 const deleteChannelMessage=inChannel('member',async(request,env,{me,role,id})=>{
 const message=numberFrom(request,'message');
 const gone=message!==null&&await serversDb.removeMessage(env,me,id,message,SERVER_RANK[role]>=SERVER_RANK.mod);
-return gone?json({ok:true},200):fail(404,'noMessage');
+if(!gone)return fail(404,'noMessage');
+waitUntil(sweepMedia(env));
+return json({ok:true},200);
 });
 
 const reportChannelMessage=inChannel('member',async(request,env,{me,id})=>{
 const message=numberFrom(request,'message');
-const d=await readJson(request,10000);
-if(message===null||!d||typeof d.reason!=='string')return fail(400,'badData');
-const reason=oneLine(d.reason),length=[...reason].length;
-if(length<3||length>300)return fail(400,'report');
-return await serversDb.report(env,me,id,message,reason)?json({ok:true},201):fail(404,'noMessage');
+if(message===null)return fail(400,'badData');
+const reason=await readReason(request);
+if(reason instanceof Response)return reason;
+return await serversDb.report(env,me,id,message,reason,await mediaDb.of(env,'channel_message_id',message))?json({ok:true},201):fail(404,'noMessage');
 });
 
 // دعوات السيرفرات التي تنتظر ردي، لشارة التبويب
@@ -2397,8 +2792,15 @@ post:['DELETE FROM posts WHERE id=?1'],
 comment:['DELETE FROM comments WHERE id=?1'],
 // العدّاد removals يخبر الأجهزة المفتوحة أن رسالة حُذفت
 message:['UPDATE channels SET removals=removals+1 WHERE id=(SELECT channel_id FROM channel_messages WHERE id=?1)','DELETE FROM channel_messages WHERE id=?1'],
+// رقم الهدف 'dm-5' لرسائل الأصدقاء
+dm:[COUNT_REMOVAL+"m.id=CAST(substr(?1,4) AS INTEGER)"+COUNT_MORE,'DELETE FROM messages WHERE id=CAST(substr(?1,4) AS INTEGER)'],
 story:DELETE_STORY,
-media:DELETE_STORY // الصور والفيديو موجودة داخل القصص فقط
+// قصة، أو ملف في رسالة: تُحذف الرسالة كلها ثم تحذف sweepMedia الملف
+media:[...DELETE_STORY,
+'UPDATE channels SET removals=removals+1 WHERE id=(SELECT m.channel_id FROM channel_messages m JOIN media d ON d.channel_message_id=m.id WHERE d.id=?1)',
+COUNT_REMOVAL+'m.id=(SELECT message_id FROM media WHERE id=?1)'+COUNT_MORE,
+'DELETE FROM channel_messages WHERE id=(SELECT channel_message_id FROM media WHERE id=?1)',
+'DELETE FROM messages WHERE id=(SELECT message_id FROM media WHERE id=?1)']
 };
 
 async function reportAction(request,env,d){
@@ -2412,7 +2814,7 @@ if(!report)return adminFail(404,'NO_REPORT','البلاغ غير موجود');
 const steps=[];
 if(d.action==='delete'){
 if(!Object.hasOwn(DELETE_TARGET,report.type))return badAdminData('البلاغ على مستخدم وليس على محتوى. استخدم ban أو warn');
-steps.push(...DELETE_TARGET[report.type].map(sql=>env.DB.prepare(sql).bind(report.target_id)));
+steps.push(...DELETE_TARGET[report.type==='message'&&report.target_id.startsWith('dm-')?'dm':report.type].map(sql=>env.DB.prepare(sql).bind(report.target_id)));
 }else if(d.action!=='dismiss'){
 if(!report.target_user_id)return noUser();
 steps.push(d.action==='ban'?banUser(env,report.target_user_id,reason||report.reason):addWarning(env,report.target_user_id,message||reason||'خالف محتواك قواعد التطبيق. تكرار المخالفة قد يؤدي إلى حظر حسابك.'));
@@ -2421,6 +2823,7 @@ steps.push(d.action==='ban'?banUser(env,report.target_user_id,reason||report.rea
 steps.push(env.DB.prepare("UPDATE content_reports SET status='done' WHERE id=?1 OR (type=?2 AND target_id=?3)").bind(id,report.type,report.target_id),
 adminLog(env,'report_'+d.action,'report '+id,JSON.stringify({type:report.type,target_id:report.target_id,user:report.target_user_id,reason,message})));
 await env.DB.batch(steps);
+if(d.action==='delete')waitUntil(sweepMedia(env));
 return json({ok:true},200);
 }
 
@@ -2513,6 +2916,12 @@ const ROUTES={
 '/api/notices':{GET:getNotices,POST:seeNotices},
 '/api/push':{GET:pushKey,POST:addDevice,DELETE:removeDevice},
 '/api/messages':{GET:getMessages,POST:sendMessageTo},
+'/api/messages/media':{POST:sendMediaTo},
+'/api/messages/works':{POST:sendWorkTo},
+'/api/messages/work':{GET:getMessageWork},
+'/api/message':{DELETE:deleteMessage},
+'/api/message/report':{POST:reportMessage},
+'/api/media':{GET:getMedia},
 '/api/friends/status':{GET:friendStatus},
 '/api/users/search':{GET:searchUsers},
 '/api/stories':{GET:listStories,POST:createStory},
@@ -2544,6 +2953,7 @@ const ROUTES={
 '/api/server/section':{POST:renameSection,DELETE:deleteSection},
 '/api/channel':{POST:renameChannel,DELETE:deleteChannel},
 '/api/channel/messages':{GET:getChannelMessages,POST:sendChannelMessage},
+'/api/channel/media':{POST:sendChannelMedia},
 '/api/channel/message':{DELETE:deleteChannelMessage},
 '/api/channel/report':{POST:reportChannelMessage},
 '/api/channel/works':{POST:shareToChannel},
@@ -2561,7 +2971,7 @@ if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fai
 const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
 if(missing.length)return fail(500,'serverSetup',{names:missing.join(', ')});
 // أي طلب للسيرفر يحذف القصص المنتهية، مرة بالدقيقة على الأكثر وبدون تأخير الرد
-if(Date.now()-lastPurge>60000)ctx.waitUntil(Promise.all([purgeStories(env),purgeLimits(env)]));
+if(Date.now()-lastPurge>60000)ctx.waitUntil(Promise.all([purgeStories(env),purgeLimits(env),sweepMedia(env)]));
 try{
 return await route[request.method](request,env);
 }catch(e){
