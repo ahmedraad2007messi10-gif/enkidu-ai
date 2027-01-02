@@ -28,6 +28,15 @@ const POSTS_PER_DAY=10;
 const POST_MAX=200*1024;
 const PAGE_SIZE=20;
 const COMMENTS_SHOWN=100;
+const SERVERS_OWNED=5;
+const SERVERS_JOINED=20; // يشمل السيرفرات التي أنشأها
+const SERVERS_PER_DAY=3;
+const CHANNELS_MAX=20;
+const FIRST_CHANNELS=['عام','الأعمال']; // تُنشأ مع كل سيرفر، ويمكن تغيير اسمها
+const CHANNEL_MESSAGES_PER_MINUTE=30;
+const SHARES_PER_HOUR=10;
+const PUBLIC_SHOWN=30;
+const MEMBERS_SHOWN=500;
 
 function json(obj,status,headers){
 return new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store',...headers}});
@@ -200,7 +209,7 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),remaining:Math.max(0,FREE_DAILY_LIMIT-used),limit:FREE_DAILY_LIMIT,profile},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,FREE_DAILY_LIMIT-used),limit:FREE_DAILY_LIMIT,profile},200,headers);
 }
 
 async function register(request,env){
@@ -957,7 +966,7 @@ return n;
 async function getNews(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
-return json({news:await newsCount(env,user.id)},200);
+return json({news:await newsCount(env,user.id),invites:await inviteNews(env,user.id)},200);
 }
 
 // لكل عمليات الرسائل: دخول + صداقة مقبولة
@@ -1002,6 +1011,435 @@ throw e;
 }
 return json({ok:true},201);
 });
+
+/* ---------- السيرفرات والقنوات ----------
+الجداول servers وserver_members وchannels وchannel_messages وserver_bans وinvites وserver_reports: التفاصيل في migrations/0007_servers.sql
+(اسم messages محجوز لرسائل الأصدقاء، لذلك رسائل القنوات في channel_messages)
+كل عملية داخل سيرفر تمر من inServer أو inChannel، وهما يقرآن دور المستخدم من القاعدة في كل طلب */
+
+const SERVER_RANK={member:1,mod:2,owner:3};
+
+// ?1 = المستخدم، ?2 = القناة. يُكتب داخل الإضافة نفسها، فلا تصل رسالة من شخص طُرد قبل لحظة
+const IN_CHANNEL='EXISTS(SELECT 1 FROM channels c JOIN server_members b ON b.server_id=c.server_id WHERE c.id=?2 AND b.user_id=?1)';
+
+// من يحق له رؤية بطاقة السيرفر s والانضمام إليه؟ ?1 = المستخدم، ?3 = رمز الدعوة أو null
+const CAN_ENTER=`(s.visibility='public' OR EXISTS(SELECT 1 FROM server_members b WHERE b.server_id=s.id AND b.user_id=?1)
+OR EXISTS(SELECT 1 FROM invites i WHERE i.server_id=s.id AND (i.user_id=?1 OR (i.user_id IS NULL AND i.code=?3))))`;
+const SERVER_COLUMNS=`s.id,s.name,s.description,s.visibility,s.icon IS NOT NULL AS has_icon,s.icon_version,
+(SELECT COUNT(*) FROM server_members b WHERE b.server_id=s.id) AS members`;
+const JOINED='(SELECT COUNT(*) FROM server_members WHERE user_id=?1)';
+
+const CHANNEL_MESSAGES=`SELECT m.id,m.text,m.created_at,m.user_id=?1 AS mine,m.work_type,m.work_title,m.work_content IS NOT NULL AS has_copy,
+p.id AS post_id,p.visibility AS post_visibility,p.user_id<>m.user_id AS others_work,o.display_name AS maker,
+a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,b.role
+FROM channel_messages m JOIN channels c ON c.id=m.channel_id
+LEFT JOIN profiles a ON a.user_id=m.user_id LEFT JOIN server_members b ON b.server_id=c.server_id AND b.user_id=m.user_id
+LEFT JOIN posts p ON p.id=m.post_id LEFT JOIN profiles o ON o.user_id=p.user_id WHERE m.channel_id=?2 AND `;
+
+const serversDb={
+role:async(env,me,id)=>{
+const r=await env.DB.prepare('SELECT role FROM server_members WHERE server_id=?1 AND user_id=?2').bind(id,me).first();
+return r?r.role:null;
+},
+channel:(env,me,id)=>env.DB.prepare(`SELECT c.name,c.server_id,c.removals,s.name AS server_name,b.role FROM channels c
+JOIN servers s ON s.id=c.server_id JOIN server_members b ON b.server_id=c.server_id AND b.user_id=?1 WHERE c.id=?2`).bind(me,id).first(),
+// شروط العدد داخل الإضافة نفسها حتى لا يتجاوزها طلبان متزامنان
+create:async(env,me,d)=>{
+const id=randomHex(8),now=Date.now();
+const made=(await env.DB.batch([
+env.DB.prepare(`INSERT INTO servers (id,owner_id,name,description,visibility,created_at) SELECT ?2,?1,?3,?4,?5,?6
+WHERE (SELECT COUNT(*) FROM servers WHERE owner_id=?1)<?7 AND ${JOINED}<?8 RETURNING id`).bind(me,id,d.name,d.description,d.visibility,now,SERVERS_OWNED,SERVERS_JOINED),
+env.DB.prepare("INSERT INTO server_members (server_id,user_id,role,joined_at) SELECT id,owner_id,'owner',created_at FROM servers WHERE id=?1").bind(id),
+...FIRST_CHANNELS.map((name,i)=>env.DB.prepare('INSERT INTO channels (server_id,name,created_at) SELECT id,?2,created_at+?3 FROM servers WHERE id=?1').bind(id,name,i)),
+env.DB.prepare('INSERT INTO invites (code,server_id,created_by,created_at) SELECT ?2,id,owner_id,created_at FROM servers WHERE id=?1').bind(id,inviteCode())
+]))[0].results.length>0;
+return made?id:null;
+},
+owned:async(env,me)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM servers WHERE owner_id=?1').bind(me).first()).n,
+joined:async(env,me)=>(await env.DB.prepare('SELECT '+JOINED+' AS n').bind(me).first()).n,
+// سيرفراتي، ثم الدعوات التي وصلتني، ثم أحدث السيرفرات العامة
+lists:async(env,me)=>(await env.DB.batch([
+env.DB.prepare(`SELECT ${SERVER_COLUMNS},x.role FROM server_members x JOIN servers s ON s.id=x.server_id WHERE x.user_id=?1 ORDER BY x.joined_at`).bind(me),
+env.DB.prepare(`SELECT ${SERVER_COLUMNS},a.display_name AS inviter FROM invites x JOIN servers s ON s.id=x.server_id LEFT JOIN profiles a ON a.user_id=x.created_by
+WHERE x.user_id=?1 ORDER BY x.created_at DESC LIMIT 50`).bind(me),
+env.DB.prepare(`SELECT ${SERVER_COLUMNS} FROM servers s WHERE s.visibility='public' AND NOT EXISTS(SELECT 1 FROM server_members b WHERE b.server_id=s.id AND b.user_id=?1)
+AND NOT EXISTS(SELECT 1 FROM server_bans x WHERE x.server_id=s.id AND x.user_id=?1) ORDER BY s.created_at DESC LIMIT ?2`).bind(me,PUBLIC_SHOWN)
+])).map(r=>r.results),
+// بالرقم أو برمز الدعوة. من لا يحق له الدخول يرجع له null
+one:(env,me,id,code)=>env.DB.prepare(`SELECT ${SERVER_COLUMNS},(SELECT b.role FROM server_members b WHERE b.server_id=s.id AND b.user_id=?1) AS role,
+EXISTS(SELECT 1 FROM server_bans x WHERE x.server_id=s.id AND x.user_id=?1) AS banned
+FROM servers s WHERE s.id=COALESCE(?2,(SELECT server_id FROM invites WHERE code=?3 AND user_id IS NULL)) AND ${CAN_ENTER}`).bind(me,id,code).first(),
+icon:(env,me,id,code)=>env.DB.prepare('SELECT s.icon FROM servers s WHERE s.id=?2 AND s.icon IS NOT NULL AND '+CAN_ENTER).bind(me,id,code).first(),
+saveIcon:(env,id,bytes)=>env.DB.prepare('UPDATE servers SET icon=?2,icon_version=icon_version+1 WHERE id=?1').bind(id,bytes).run(),
+update:(env,id,d)=>env.DB.prepare('UPDATE servers SET name=?2,description=?3,visibility=?4 WHERE id=?1').bind(id,d.name,d.description,d.visibility).run(),
+remove:(env,id)=>env.DB.prepare('DELETE FROM servers WHERE id=?1').bind(id).run(),
+join:(env,me,id,code)=>env.DB.batch([
+env.DB.prepare(`INSERT INTO server_members (server_id,user_id,joined_at) SELECT s.id,?1,?4 FROM servers s WHERE s.id=?2 AND ${CAN_ENTER}
+AND NOT EXISTS(SELECT 1 FROM server_bans x WHERE x.server_id=s.id AND x.user_id=?1) AND ${JOINED}<?5 ON CONFLICT (server_id,user_id) DO NOTHING`).bind(me,id,code,Date.now(),SERVERS_JOINED),
+env.DB.prepare('DELETE FROM invites WHERE user_id=?1 AND server_id IN (SELECT server_id FROM server_members WHERE user_id=?1)').bind(me)
+]),
+// المالك لا يخرج ولا يُطرد ولا يُحظر ولا يتغير دوره
+leave:async(env,id,user)=>(await env.DB.prepare("DELETE FROM server_members WHERE server_id=?1 AND user_id=?2 AND role<>'owner' RETURNING user_id").bind(id,user).first())!==null,
+setRole:async(env,id,user,role)=>(await env.DB.prepare("UPDATE server_members SET role=?3 WHERE server_id=?1 AND user_id=?2 AND role<>'owner' RETURNING user_id").bind(id,user,role).first())!==null,
+// يحظر أيضاً من خرج بنفسه قبل الحظر
+ban:async(env,id,user,by)=>(await env.DB.batch([
+env.DB.prepare(`INSERT INTO server_bans (server_id,user_id,banned_by,created_at) SELECT s.id,?2,?3,?4 FROM servers s WHERE s.id=?1 AND s.owner_id<>?2
+ON CONFLICT (server_id,user_id) DO UPDATE SET created_at=excluded.created_at RETURNING user_id`).bind(id,user,by,Date.now()),
+env.DB.prepare("DELETE FROM server_members WHERE server_id=?1 AND user_id=?2 AND role<>'owner'").bind(id,user),
+env.DB.prepare('DELETE FROM invites WHERE server_id=?1 AND user_id=?2').bind(id,user)
+]))[0].results.length>0,
+unban:async(env,id,user)=>(await env.DB.prepare('DELETE FROM server_bans WHERE server_id=?1 AND user_id=?2 RETURNING user_id').bind(id,user).first())!==null,
+isBanned:async(env,id,user)=>(await env.DB.prepare('SELECT 1 AS x FROM server_bans WHERE server_id=?1 AND user_id=?2').bind(id,user).first())!==null,
+members:async(env,id)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},b.role,b.user_id FROM server_members b JOIN profiles p ON p.user_id=b.user_id
+WHERE b.server_id=?1 ORDER BY CASE b.role WHEN 'owner' THEN 0 WHEN 'mod' THEN 1 ELSE 2 END,b.joined_at DESC LIMIT ?2`).bind(id,MEMBERS_SHOWN).all()).results,
+bans:async(env,id)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS} FROM server_bans x JOIN profiles p ON p.user_id=x.user_id WHERE x.server_id=?1 ORDER BY x.created_at DESC LIMIT ?2`).bind(id,MEMBERS_SHOWN).all()).results,
+
+link:async(env,id)=>{
+const r=await env.DB.prepare('SELECT code FROM invites WHERE server_id=?1 AND user_id IS NULL').bind(id).first();
+return r?r.code:null;
+},
+renewLink:async(env,id,me)=>{
+const code=inviteCode();
+await env.DB.batch([
+env.DB.prepare('DELETE FROM invites WHERE server_id=?1 AND user_id IS NULL').bind(id),
+env.DB.prepare('INSERT INTO invites (code,server_id,created_by,created_at) VALUES (?1,?2,?3,?4)').bind(code,id,me,Date.now())
+]);
+return code;
+},
+inviteFriend:(env,id,me,friend)=>env.DB.prepare('INSERT INTO invites (code,server_id,user_id,created_by,created_at) VALUES (?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING').bind(inviteCode(),id,friend,me,Date.now()).run(),
+declineInvite:(env,me,id)=>env.DB.prepare('DELETE FROM invites WHERE server_id=?1 AND user_id=?2').bind(id,me).run(),
+inviteCount:async(env,me)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM invites WHERE user_id=?1').bind(me).first()).n,
+
+channels:async(env,id)=>(await env.DB.prepare('SELECT id,name FROM channels WHERE server_id=?1 ORDER BY created_at,id').bind(id).all()).results,
+addChannel:(env,id,name)=>env.DB.prepare('INSERT INTO channels (server_id,name,created_at) SELECT ?1,?2,?3 WHERE (SELECT COUNT(*) FROM channels WHERE server_id=?1)<?4 RETURNING id,name').bind(id,name,Date.now(),CHANNELS_MAX).first(),
+renameChannel:(env,id,name)=>env.DB.prepare('UPDATE channels SET name=?2 WHERE id=?1').bind(id,name).run(),
+removeChannel:(env,id)=>env.DB.prepare('DELETE FROM channels WHERE id=?1').bind(id).run(),
+
+after:async(env,me,id,from)=>(await env.DB.prepare(CHANNEL_MESSAGES+'m.id>?3 ORDER BY m.id LIMIT ?4').bind(me,id,from,MESSAGES_PAGE).all()).results,
+before:async(env,me,id,to)=>(await env.DB.prepare(CHANNEL_MESSAGES+'m.id<?3 ORDER BY m.id DESC LIMIT ?4').bind(me,id,to,MESSAGES_PAGE+1).all()).results,
+send:(env,me,id,text)=>env.DB.prepare('INSERT INTO channel_messages (channel_id,user_id,text,created_at) SELECT ?2,?1,?3,?4 WHERE '+IN_CHANNEL+' RETURNING id').bind(me,id,text,Date.now()).first(),
+// عمل المكتبة يُنسخ لأن المكتبة تحذف الأقدم. المنشور يُربط ولا يُنسخ: إذا حذفه صاحبه يختفي من القنوات أيضاً
+shareWork:(env,me,id,work)=>env.DB.prepare('INSERT INTO channel_messages (channel_id,user_id,work_type,work_title,work_content,created_at) SELECT ?2,?1,w.type,w.title,w.content,?4 FROM works w WHERE w.id=?3 AND w.user_id=?1 AND '+IN_CHANNEL+' RETURNING id').bind(me,id,work,Date.now()).first(),
+// منشور غيري يُشارك إذا كان عاماً فقط
+sharePost:(env,me,id,post)=>env.DB.prepare("INSERT INTO channel_messages (channel_id,user_id,work_type,work_title,post_id,created_at) SELECT ?2,?1,p.type,p.title,p.id,?4 FROM posts p WHERE p.id=?3 AND (p.user_id=?1 OR p.visibility='public') AND "+IN_CHANNEL+' RETURNING id').bind(me,id,post,Date.now()).first(),
+work:(env,id,message)=>env.DB.prepare('SELECT m.work_type AS type,COALESCE(m.work_content,p.content) AS content FROM channel_messages m LEFT JOIN posts p ON p.id=m.post_id WHERE m.id=?2 AND m.channel_id=?1 AND m.work_type IS NOT NULL').bind(id,message).first(),
+// صاحب الرسالة، أو أي رسالة إذا كان مشرفاً. العدّاد removals يخبر الأجهزة الأخرى أن رسالة حُذفت
+removeMessage:async(env,me,id,message,any)=>{
+const gone=await env.DB.prepare('DELETE FROM channel_messages WHERE id=?1 AND channel_id=?2 AND (?4=1 OR user_id=?3) RETURNING id').bind(message,id,me,any?1:0).first();
+if(gone)await env.DB.prepare('UPDATE channels SET removals=removals+1 WHERE id=?1').bind(id).run();
+return gone;
+},
+// نسخة من النص تبقى مع البلاغ حتى لو حُذفت الرسالة
+report:(env,me,server,id,message,reason)=>env.DB.prepare(`INSERT INTO server_reports (server_id,message_id,reporter_id,reported_id,reason,message_text,created_at)
+SELECT ?2,m.id,?1,m.user_id,?5,CASE WHEN m.work_type IS NULL THEN m.text ELSE m.work_title END,?6 FROM channel_messages m WHERE m.id=?4 AND m.channel_id=?3 AND m.user_id<>?1
+ON CONFLICT (message_id,reporter_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at RETURNING id`).bind(me,server,id,message,reason,Date.now()).first()
+};
+
+function randomHex(bytes){
+return [...crypto.getRandomValues(new Uint8Array(bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+// 192 بت عشوائية، فلا يمكن تخمين الرابط
+function inviteCode(){return b64(crypto.getRandomValues(new Uint8Array(24)));}
+
+// حد لكل دقيقة أو ساعة بنفس جدول usage. يحذف عدّاد الفترات السابقة حتى لا تتراكم الصفوف.
+// يرجع مفتاح العدّاد، أو null إذا وصل الحد
+async function takeWindow(env,userId,name,size,limit){
+const key=name+':'+Math.floor(Date.now()/size);
+await env.DB.prepare('DELETE FROM usage WHERE user_id=?1 AND day>?2 AND day<?3 AND day<>?4').bind(userId,name+':',name+';',key).run();
+return await db.takeMessage(env,userId,key,limit)?key:null;
+}
+
+function inServer(need,work){
+return async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const id=publicIdFrom(request);
+const role=id&&await serversDb.role(env,user.id,id);
+if(!role)return fail(403,'notMember',{},'NOT_MEMBER');
+if(SERVER_RANK[role]<SERVER_RANK[need])return fail(403,'noPermission');
+return work(request,env,{me:user.id,role,id});
+};
+}
+
+function inChannel(need,work){
+return async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const id=publicIdFrom(request);
+const channel=id&&await serversDb.channel(env,user.id,id);
+if(!channel)return fail(403,'notMember',{},'NOT_MEMBER');
+if(SERVER_RANK[channel.role]<SERVER_RANK[need])return fail(403,'noPermission');
+return work(request,env,{me:user.id,role:channel.role,id,channel});
+};
+}
+
+function numberFrom(request,name){
+const n=new URL(request.url).searchParams.get(name)||'';
+return /^\d{1,15}$/.test(n)?Number(n):null;
+}
+
+function codeFrom(value){return typeof value==='string'&&/^[\w-]{32}$/.test(value)?value:null;}
+
+// السيرفر العام يدعو إليه أي عضو. الخاص يدعو إليه المالك والمشرفون فقط
+function canInvite(role,visibility){return !!role&&(visibility==='public'||SERVER_RANK[role]>=SERVER_RANK.mod);}
+
+function serverView(s,code){
+return {
+id:s.id,name:s.name,description:s.description,visibility:s.visibility,members:s.members,role:s.role||null,can_invite:canInvite(s.role,s.visibility),
+icon:s.has_icon?'/api/server/icon?id='+s.id+'&v='+s.icon_version+(code?'&code='+code:''):null
+};
+}
+
+async function listServers(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const [mine,invites,open]=await serversDb.lists(env,user.id);
+return json({servers:mine.map(s=>serverView(s)),invites:invites.map(s=>({...serverView(s),inviter:s.inviter})),open:open.map(s=>serverView(s))},200);
+}
+
+// يرجع بيانات السيرفر بعد تنظيفها، أو رد الخطأ
+async function readServer(request){
+const d=await readJson(request,5000);
+if(!d||['name','description','visibility'].some(k=>typeof d[k]!=='string'))return fail(400,'badData');
+const name=oneLine(d.name),description=plainText(d.description).replace(/\n{3,}/g,'\n\n');
+const length=[...name].length;
+if(length<3||length>30||!/[\p{L}\p{N}]/u.test(name))return fail(400,'serverName');
+if([...description].length>200)return fail(400,'serverDesc');
+if(!['public','private'].includes(d.visibility))return fail(400,'serverVisibility');
+return {name,description,visibility:d.visibility};
+}
+
+async function createServer(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readServer(request);
+if(d instanceof Response)return d;
+const day='servers:'+today();
+if(!await db.takeMessage(env,user.id,day,SERVERS_PER_DAY))return fail(429,'serverDayLimit',{limit:SERVERS_PER_DAY},'SERVER_LIMIT');
+let id=null;
+try{
+id=await serversDb.create(env,user.id,d);
+}finally{
+if(!id)await db.returnMessage(env,user.id,day);
+}
+if(id)return json({id},201);
+if(await serversDb.owned(env,user.id)>=SERVERS_OWNED)return fail(409,'serversOwned',{max:SERVERS_OWNED});
+return fail(409,'serversJoined',{max:SERVERS_JOINED});
+}
+
+// للعضو: السيرفر وقنواته. لغير العضو: بطاقة التعريف فقط، إذا كان عاماً أو معه دعوة
+async function getServer(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const code=codeFrom(new URL(request.url).searchParams.get('code'));
+const id=publicIdFrom(request);
+const s=(id||code)&&await serversDb.one(env,user.id,id,code);
+if(!s)return fail(404,code?'noInvite':'noServer');
+if(s.banned)return fail(403,'banned');
+const view=serverView(s,s.role?null:code);
+if(!s.role)return json(view,200);
+return json({...view,channels:await serversDb.channels(env,s.id),invite:view.can_invite?await serversDb.link(env,s.id):null},200);
+}
+
+const updateServer=inServer('owner',async(request,env,{id})=>{
+const d=await readServer(request);
+if(d instanceof Response)return d;
+await serversDb.update(env,id,d);
+return json({ok:true},200);
+});
+
+const deleteServer=inServer('owner',async(request,env,{id})=>{
+await serversDb.remove(env,id);
+return json({ok:true},200);
+});
+
+async function getServerIcon(request,env){
+const id=publicIdFrom(request);
+const code=codeFrom(new URL(request.url).searchParams.get('code'));
+const row=id&&await serversDb.icon(env,await viewerId(request,env),id,code);
+return row?jpegResponse(row.icon):fail(404,'noImage');
+}
+
+const uploadServerIcon=inServer('owner',async(request,env,{id})=>{
+const bytes=await readJpeg(request,AVATAR_SIZE,AVATAR_SIZE,AVATAR_MAX);
+if(bytes instanceof Response)return bytes;
+await serversDb.saveIcon(env,id,bytes);
+return json({ok:true},200);
+});
+
+const deleteServerIcon=inServer('owner',async(request,env,{id})=>{
+await serversDb.saveIcon(env,id,null);
+return json({ok:true},200);
+});
+
+async function joinServer(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,500);
+if(!d||typeof d.id!=='string'||!/^[0-9a-f]{16}$/.test(d.id))return fail(400,'badData');
+const code=codeFrom(d.code);
+await serversDb.join(env,user.id,d.id,code);
+if(await serversDb.role(env,user.id,d.id))return json({ok:true},200);
+if(await serversDb.isBanned(env,d.id,user.id))return fail(403,'banned');
+if(await serversDb.joined(env,user.id)>=SERVERS_JOINED)return fail(409,'serversJoined',{max:SERVERS_JOINED});
+return fail(404,'noInvite');
+}
+
+const leaveServer=inServer('member',async(request,env,{me,id})=>
+await serversDb.leave(env,id,me)?json({ok:true},200):fail(403,'ownerStays'));
+
+const getMembers=inServer('member',async(request,env,{me,role,id})=>{
+const members=(await serversDb.members(env,id)).map(p=>({...personView(p),role:p.role,me:p.user_id===me}));
+const bans=SERVER_RANK[role]>=SERVER_RANK.mod?(await serversDb.bans(env,id)).map(personView):[];
+return json({role,members,bans},200);
+});
+
+// كل عملية ومن يقدر عليها
+const MEMBER_ACTIONS={
+promote:{need:'owner',run:(env,id,user)=>serversDb.setRole(env,id,user,'mod')},
+demote:{need:'owner',run:(env,id,user)=>serversDb.setRole(env,id,user,'member')},
+kick:{need:'mod',run:(env,id,user)=>serversDb.leave(env,id,user)},
+ban:{need:'mod',run:(env,id,user,me)=>serversDb.ban(env,id,user,me)},
+unban:{need:'mod',run:(env,id,user)=>serversDb.unban(env,id,user)}
+};
+
+// يقرأ الشخص المقصود من {user: معرّفه العام}
+async function targetUser(env,d){
+return d&&typeof d.user==='string'&&/^[0-9a-f]{16}$/.test(d.user)?friendsDb.userId(env,d.user):null;
+}
+
+const changeMember=inServer('mod',async(request,env,{me,role,id})=>{
+const d=await readJson(request,500);
+if(!d||typeof d.action!=='string'||!Object.hasOwn(MEMBER_ACTIONS,d.action))return fail(400,'badData');
+const action=MEMBER_ACTIONS[d.action];
+if(SERVER_RANK[role]<SERVER_RANK[action.need])return fail(403,'noPermission');
+const user=await targetUser(env,d);
+if(!user)return fail(404,'noUser');
+if(user===me||await serversDb.role(env,user,id)==='owner')return fail(403,'noPermission');
+return await action.run(env,id,user,me)?json({ok:true},200):fail(404,'notInServer');
+});
+
+const renewInvite=inServer('owner',async(request,env,{me,id})=>json({invite:await serversDb.renewLink(env,id,me)},200));
+
+const inviteFriend=inServer('member',async(request,env,{me,role,id})=>{
+const s=await serversDb.one(env,me,id,null);
+if(!s||!canInvite(role,s.visibility))return fail(403,'noPermission');
+const friend=await targetUser(env,await readJson(request,500));
+if(!friend||(await friendsDb.relation(env,me,friend)).state!=='friends')return fail(403,'inviteFriendsOnly');
+if(await serversDb.role(env,friend,id))return fail(409,'alreadyMember');
+if(await serversDb.isBanned(env,id,friend))return fail(403,'friendBanned');
+await serversDb.inviteFriend(env,id,me,friend);
+return json({ok:true},201);
+});
+
+// رفض دعوة وصلتني. لا يحتاج عضوية، ويحذف دعوة صاحب الطلب فقط
+async function declineInvite(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const id=publicIdFrom(request);
+if(id)await serversDb.declineInvite(env,user.id,id);
+return json({ok:true},200);
+}
+
+async function readChannelName(request){
+const d=await readJson(request,1000);
+if(!d||typeof d.name!=='string')return null;
+const name=oneLine(d.name),length=[...name].length;
+return length>=2&&length<=30&&/[\p{L}\p{N}]/u.test(name)?name:null;
+}
+
+const createChannel=inServer('mod',async(request,env,{id})=>{
+const name=await readChannelName(request);
+if(!name)return fail(400,'channelName');
+const made=await serversDb.addChannel(env,id,name);
+return made?json(made,201):fail(409,'channelsFull',{max:CHANNELS_MAX});
+});
+
+const renameChannel=inChannel('mod',async(request,env,{id})=>{
+const name=await readChannelName(request);
+if(!name)return fail(400,'channelName');
+await serversDb.renameChannel(env,id,name);
+return json({ok:true},200);
+});
+
+const deleteChannel=inChannel('mod',async(request,env,{id})=>{
+await serversDb.removeChannel(env,id);
+return json({ok:true},200);
+});
+
+// محتوى العمل لا يُرسل مع القائمة، بل يطلبه الجهاز وحده من /api/channel/work عند ظهور البطاقة
+function channelMessageView(m){
+return {
+id:m.id,text:m.text,created_at:m.created_at,mine:!!m.mine,author:authorView(m),role:m.role,
+work:m.work_type?{type:m.work_type,title:m.work_title,gone:!m.has_copy&&!m.post_id,post:m.post_visibility==='public'?m.post_id:null,maker:m.others_work?{display_name:m.maker}:null}:null
+};
+}
+
+const getChannelMessages=inChannel('member',async(request,env,{me,id,channel})=>{
+const after=numberFrom(request,'after');
+if(after!==null)return json({messages:(await serversDb.after(env,me,id,after)).map(channelMessageView),removals:channel.removals},200);
+const found=await serversDb.before(env,me,id,numberFrom(request,'before')||Number.MAX_SAFE_INTEGER);
+return json({
+messages:found.slice(0,MESSAGES_PAGE).reverse().map(channelMessageView),
+more:found.length>MESSAGES_PAGE,
+removals:channel.removals,
+channel:{name:channel.name,server_id:channel.server_id,server_name:channel.server_name,role:channel.role}
+},200);
+});
+
+const sendChannelMessage=inChannel('member',async(request,env,{me,id})=>{
+const d=await readJson(request,10000);
+if(!d||typeof d.text!=='string')return fail(400,'badData');
+const text=cleanText(d.text).replace(/\n{4,}/g,'\n\n\n').trim();
+if(!text||[...text].length>MESSAGE_MAX)return fail(400,'message',{max:MESSAGE_MAX});
+if(!await takeWindow(env,me,'channel',60000,CHANNEL_MESSAGES_PER_MINUTE))return fail(429,'channelLimit',{limit:CHANNEL_MESSAGES_PER_MINUTE},'CHANNEL_LIMIT');
+return await serversDb.send(env,me,id,text)?json({ok:true},201):fail(403,'notMember',{},'NOT_MEMBER');
+});
+
+const shareToChannel=inChannel('member',async(request,env,{me,id})=>{
+const d=await readJson(request,500);
+const fromPost=!!d&&typeof d.post_id==='string'&&/^[0-9a-f]{16}$/.test(d.post_id);
+if(!d||(!fromPost&&!Number.isSafeInteger(d.work_id)))return fail(400,'badData');
+const key=await takeWindow(env,me,'share',3600000,SHARES_PER_HOUR);
+if(!key)return fail(429,'shareLimit',{limit:SHARES_PER_HOUR},'SHARE_LIMIT');
+let made=null;
+try{
+made=await (fromPost?serversDb.sharePost(env,me,id,d.post_id):serversDb.shareWork(env,me,id,d.work_id));
+}finally{
+if(!made)await db.returnMessage(env,me,key);
+}
+return made?json({ok:true},201):fail(404,fromPost?'cannotShare':'noWork');
+});
+
+const getChannelWork=inChannel('member',async(request,env,{id})=>{
+const message=numberFrom(request,'message');
+const w=message!==null&&await serversDb.work(env,id,message);
+return w&&w.content!==null?json(w,200):fail(404,'workGone');
+});
+
+const deleteChannelMessage=inChannel('member',async(request,env,{me,role,id})=>{
+const message=numberFrom(request,'message');
+const gone=message!==null&&await serversDb.removeMessage(env,me,id,message,SERVER_RANK[role]>=SERVER_RANK.mod);
+return gone?json({ok:true},200):fail(404,'noMessage');
+});
+
+const reportChannelMessage=inChannel('member',async(request,env,{me,id,channel})=>{
+const message=numberFrom(request,'message');
+const d=await readJson(request,10000);
+if(message===null||!d||typeof d.reason!=='string')return fail(400,'badData');
+const reason=oneLine(d.reason),length=[...reason].length;
+if(length<3||length>300)return fail(400,'report');
+return await serversDb.report(env,me,channel.server_id,id,message,reason)?json({ok:true},201):fail(404,'noMessage');
+});
+
+// دعوات السيرفرات التي تنتظر ردي، لشارة التبويب
+async function inviteNews(env,userId){
+try{return await serversDb.inviteCount(env,userId);}catch(e){
+console.error(e);
+return 0;
+}
+}
 
 /* ---------- المحادثة ---------- */
 
@@ -1083,7 +1521,22 @@ const ROUTES={
 '/api/post/work':{GET:getWork},
 '/api/post/like':{POST:likePost,DELETE:unlikePost},
 '/api/post/comments':{POST:commentPost},
-'/api/post/report':{POST:reportPost}
+'/api/post/report':{POST:reportPost},
+'/api/servers':{GET:listServers,POST:createServer},
+'/api/server':{GET:getServer,POST:updateServer,DELETE:deleteServer},
+'/api/server/icon':{GET:getServerIcon,POST:uploadServerIcon,DELETE:deleteServerIcon},
+'/api/server/join':{POST:joinServer},
+'/api/server/leave':{POST:leaveServer},
+'/api/server/members':{GET:getMembers,POST:changeMember},
+'/api/server/invite':{POST:renewInvite},
+'/api/server/invite/friend':{POST:inviteFriend,DELETE:declineInvite},
+'/api/server/channels':{POST:createChannel},
+'/api/channel':{POST:renameChannel,DELETE:deleteChannel},
+'/api/channel/messages':{GET:getChannelMessages,POST:sendChannelMessage},
+'/api/channel/message':{DELETE:deleteChannelMessage},
+'/api/channel/report':{POST:reportChannelMessage},
+'/api/channel/works':{POST:shareToChannel},
+'/api/channel/work':{GET:getChannelWork}
 };
 
 export default {
