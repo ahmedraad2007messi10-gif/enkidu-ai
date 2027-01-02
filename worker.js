@@ -19,6 +19,7 @@ const MESSAGES_PAGE=50;
 const WORKS_KEPT=50;
 const WORKS_PER_DAY=200; // حماية من إغراق القاعدة، أعلى بكثير من حد رسائل المحادثة
 const STORIES_PER_DAY=10;
+const STORY_HIDE_REPORTS=3;
 const STORY_LIFE=24*3600*1000;
 const STORY_DRAFT_LIFE=15*60*1000; // مهلة إكمال رفع الصورة أو الفيديو
 const PART_MAX=1000000; // حروف base64 بالقطعة الواحدة، لأن صف D1 لا يتجاوز 2MB
@@ -622,7 +623,10 @@ return id&&await worksDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'no
 الصورة والفيديو تبقى ready=0 ولا يراها أحد حتى تصل كل القطع.
 كل قراءة تشترط expires_at، فالمنتهي لا يظهر أبداً حتى قبل أن يُحذف */
 
-const STORY_VISIBLE=visible('s')+' AND s.ready=1 AND s.expires_at>?2'; // ?1 = المشاهد، ?2 = الآن
+// البلاغات في migrations/0009_story_reports.sql: القصة تختفي فوراً عمن أبلغ عنها، وعن الجميع (ما عدا صاحبها) بعد بلاغات STORY_HIDE_REPORTS أشخاص
+const STORY_ALLOWED=`(s.user_id=?1 OR (NOT EXISTS(SELECT 1 FROM story_reports r WHERE r.story_id=s.id AND r.reporter_id=?1)
+AND (SELECT COUNT(*) FROM story_reports r WHERE r.story_id=s.id)<${STORY_HIDE_REPORTS}))`;
+const STORY_VISIBLE=visible('s')+' AND '+STORY_ALLOWED+' AND s.ready=1 AND s.expires_at>?2'; // ?1 = المشاهد، ?2 = الآن
 
 const storiesDb={
 purge:env=>env.DB.prepare('DELETE FROM stories WHERE expires_at<=?1').bind(Date.now()).run(),
@@ -650,7 +654,7 @@ friends:async(env,me)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},s.id AS 
 EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?1) AS seen,
 EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=s.id AND l.user_id=?1) AS liked
 FROM friendships f JOIN profiles p ON p.user_id=CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END
-LEFT JOIN stories s ON s.user_id=p.user_id AND s.ready=1 AND s.expires_at>?2
+LEFT JOIN stories s ON s.user_id=p.user_id AND s.ready=1 AND s.expires_at>?2 AND ${STORY_ALLOWED}
 WHERE f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1) ORDER BY s.created_at,s.id`).bind(me,Date.now()).all()).results,
 one:(env,viewer,id)=>env.DB.prepare('SELECT s.id,s.type,s.content,s.mime,s.parts FROM stories s WHERE s.id=?3 AND '+STORY_VISIBLE).bind(viewer,Date.now(),id).first(),
 // مشاهدة صاحب القصة لا تُحسب، وكل شخص يُحسب مرة واحدة بوقت أول مشاهدة
@@ -659,6 +663,8 @@ view:(env,viewer,id)=>env.DB.prepare('INSERT INTO story_views (story_id,user_id,
 like:(env,viewer,id)=>env.DB.batch([storiesDb.view(env,viewer,id),
 env.DB.prepare('INSERT INTO story_likes (story_id,user_id,created_at) SELECT s.id,?1,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,user_id) DO NOTHING').bind(viewer,Date.now(),id)]),
 unlike:(env,viewer,id)=>env.DB.prepare('DELETE FROM story_likes WHERE story_id=?1 AND user_id=?2').bind(id,viewer).run(),
+// سجل البلاغ يبقى بعد اختفاء القصة، حتى يُعرف من تتكرر عليه البلاغات
+report:(env,viewer,id,reason)=>env.DB.prepare('INSERT INTO story_reports (story_id,story_type,reporter_id,reported_id,reason,created_at) SELECT s.id,s.type,?1,s.user_id,?4,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,reporter_id) DO NOTHING RETURNING id').bind(viewer,Date.now(),id,reason).first(),
 mine:(env,userId,id)=>env.DB.prepare('SELECT s.id FROM stories s WHERE s.id=?1 AND s.user_id=?2 AND s.ready=1 AND s.expires_at>?3').bind(id,userId,Date.now()).first(),
 viewers:async(env,id)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},v.viewed_at,EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=v.story_id AND l.user_id=v.user_id) AS liked
 FROM story_views v JOIN profiles p ON p.user_id=v.user_id WHERE v.story_id=?1 ORDER BY v.viewed_at DESC LIMIT 500`).bind(id).all()).results
@@ -769,6 +775,18 @@ if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 if(id)await storiesDb.view(env,user.id,id).run();
 return json({ok:true},200);
+});
+
+const reportStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,10000);
+if(!d||typeof d.reason!=='string')return fail(400,'badData');
+const reason=oneLine(d.reason);
+const length=[...reason].length;
+if(length<3||length>300)return fail(400,'report');
+const id=publicIdFrom(request);
+return id&&await storiesDb.report(env,user.id,id,reason)?json({ok:true},201):fail(404,'noStory');
 });
 
 const likeStory=story(async(request,env)=>{
@@ -1544,6 +1562,7 @@ const ROUTES={
 '/api/story':{GET:getStory,DELETE:deleteStory},
 '/api/story/part':{GET:getStoryPart,POST:addStoryPart},
 '/api/story/view':{POST:viewStory},
+'/api/story/report':{POST:reportStory},
 '/api/story/like':{POST:likeStory,DELETE:likeStory},
 '/api/story/viewers':{GET:storyViewers},
 '/api/works':{GET:listWorks,POST:saveWork},
