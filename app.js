@@ -954,6 +954,32 @@ $('friendBadge').hidden=!n;
 const pushReady='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
 let pushWork=false;
 
+// داخل تطبيق أندرويد (APK): المتصفح المدمج لا يدعم ما سبق، فيفحص التطبيق نفسه الإشعارات كل ربع ساعة (NoticesWorker.java)
+const inApp=!!window.Capacitor&&Capacitor.isNativePlatform();
+const appNotices=inApp&&Capacitor.isPluginAvailable('Notices')?Capacitor.Plugins.Notices:null; // النسخ القديمة بدونها
+
+// نصوص إشعارات التطبيق بلغته الحالية. {title} يملؤه التطبيق
+function noticeWords(){
+const title='{title}';
+return {channel:t('notices.title'),noName:t('common.noName'),hello:t('push.hello'),comment:t('notices.comment',{title}),request:t('notices.request'),invite:t('notices.invite',{title})};
+}
+
+// يفتح مكان الإشعار الذي ضُغط عليه في التطبيق
+async function openNotice(){
+try{
+goTo((await appNotices.opened()).link);
+}catch(e){}
+}
+
+function goTo(link){
+if(/^#[a-z]+(\/[0-9a-f]+)?$/.test(link))location.hash=link;
+}
+
+if(appNotices){
+openNotice();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)openNotice();});
+}
+
 async function pushDevice(){
 // وليس ready، لأنها تنتظر إلى الأبد إذا فشل تسجيل sw.js
 const reg=pushReady&&await navigator.serviceWorker.getRegistration();
@@ -965,23 +991,34 @@ const {endpoint,keys}=device.toJSON();
 return {endpoint,p256dh:keys.p256dh,auth:keys.auth,lang:i18n.lang,hello};
 }
 
+async function pushIsOn(){
+try{
+return inApp?!!appNotices&&(await appNotices.state()).on:!!await pushDevice()&&Notification.permission==='granted';
+}catch(e){return false;}
+}
+
 async function drawPush(message=''){
-const on=!!await pushDevice().catch(()=>null)&&Notification.permission==='granted';
-const blocked=pushReady&&Notification.permission==='denied';
+const ready=inApp?!!appNotices:pushReady;
+const on=await pushIsOn();
+const blocked=!inApp&&pushReady&&Notification.permission==='denied';
 document.querySelectorAll('.pushBox').forEach(box=>{
-box.querySelector('.pushText').textContent=t(!pushReady?'push.unsupported':blocked?'push.blocked':on?'push.on':'push.off');
+box.querySelector('.pushText').textContent=t(!ready?inApp?'push.oldApp':'push.unsupported':blocked?'push.blocked':on?'push.on':inApp?'push.offApp':'push.off');
 box.querySelector('.pagemsg').textContent=message;
 const b=box.querySelector('.pushSwitch');
 b.textContent=t(on?'push.stop':'push.start');
 b.className='pushSwitch '+(on?'secondary':'primary');
-b.hidden=!pushReady||blocked;
+b.hidden=!ready||blocked;
 b.disabled=pushWork;
 // في صفحة الإشعارات ندعو لتفعيلها فقط، والإيقاف من الإعدادات
-box.hidden=box.id==='noticePush'&&!message&&(on||!pushReady);
+box.hidden=box.id==='noticePush'&&!message&&(on||!ready&&!inApp);
 });
 }
 
 async function startPush(){
+if(inApp){
+const {now}=await profileApi('/api/notices');
+return t((await appNotices.start({now,words:noticeWords()})).on?'push.startedApp':'push.blockedApp');
+}
 // طلب الإذن أولاً وبدون انتظار قبله، لأن المتصفح يشترط أن يكون من ضغطة المستخدم
 if(await Notification.requestPermission()!=='granted')return '';
 const {key}=await profileApi('/api/push');
@@ -1002,6 +1039,7 @@ return t('push.started');
 }
 
 async function stopPush(){
+if(inApp){await appNotices.stop();return;}
 const device=await pushDevice();
 if(!device)return;
 const data=sendJson({endpoint:device.endpoint});
@@ -1015,7 +1053,7 @@ pushWork=true;
 document.querySelectorAll('.pushSwitch').forEach(x=>{x.disabled=true;});
 let message='';
 try{
-message=await pushDevice()&&Notification.permission==='granted'?await stopPush():await startPush();
+message=await pushIsOn()?await stopPush():await startPush();
 }catch(e){message=e.message;}
 pushWork=false;
 drawPush(message);
@@ -1024,6 +1062,7 @@ drawPush(message);
 // الجهاز المفعّل يتبع الحساب المفتوح واللغة الحالية
 async function syncPush(){
 try{
+if(appNotices){await appNotices.words({words:noticeWords()});return;}
 const device=await pushDevice();
 if(device&&user)await fetch('/api/push',sendJson(deviceData(device,false)));
 }catch(e){}
@@ -1039,7 +1078,7 @@ if(device)await fetch('/api/push',{...sendJson({endpoint:device.endpoint}),metho
 
 if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{
 if(e.data.kind==='news')refreshNews();
-if(e.data.kind==='open'&&/^#[a-z]+(\/[0-9a-f]+)?$/.test(e.data.url))location.hash=e.data.url;
+if(e.data.kind==='open')goTo(e.data.url);
 });
 
 /* الإشعارات: الجرس في المحادثة والمنشورات، والصفحة #notices */
