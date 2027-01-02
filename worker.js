@@ -162,6 +162,8 @@ env.DB.prepare('UPDATE users SET pass_hash=?2,salt=?3 WHERE id=?1').bind(id,hash
 env.DB.prepare('INSERT INTO account_changes (user_id,password_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET password_at=excluded.password_at').bind(id,Date.now())
 ],
 saveCode:(env,id,hash)=>env.DB.prepare('INSERT INTO recovery_codes (user_id,code_hash,created_at) VALUES (?1,?2,?3) ON CONFLICT (user_id) DO UPDATE SET code_hash=excluded.code_hash,created_at=excluded.created_at').bind(id,hash,Date.now()),
+// الرمز الأول فقط: يرجع false إذا كان للحساب رمز، حتى مع الطلبات المتزامنة
+saveFirstCode:async(env,id,hash)=>(await env.DB.prepare('INSERT INTO recovery_codes (user_id,code_hash,created_at) VALUES (?1,?2,?3) ON CONFLICT (user_id) DO NOTHING').bind(id,hash,Date.now()).run()).meta.changes>0,
 hasCode:async(env,id)=>!!await env.DB.prepare('SELECT 1 FROM recovery_codes WHERE user_id=?1').bind(id).first(),
 userByCode:(env,username,hash)=>env.DB.prepare('SELECT '+USER_COLUMNS+' FROM users WHERE username=?1 AND id=(SELECT user_id FROM recovery_codes WHERE code_hash=?2 AND user_id=users.id)').bind(username,hash).first(),
 // يستبدل الرمز ويغيّر كلمة السر معاً، ويرجع false إذا سبق استخدام الرمز
@@ -523,12 +525,18 @@ return null;
 }
 }
 
-// رمز جديد من الإعدادات، والقديم يتوقف
+/* رمز جديد من الإعدادات، والقديم يتوقف. تبديل الرمز يحتاج كلمة السر.
+الرمز الأول لا يحتاجها، حتى لا يفقد الحسابَ من نسيها وهو ما زال داخله */
 async function renewCode(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
 const d=await readJson(request,2000);
-if(!d||typeof d.password!=='string')return fail(400,'badData');
+if(!d)return fail(400,'badData');
+if(d.password===undefined){
+const code=newCode();
+return await db.saveFirstCode(env,user.id,await codeHash(code))?json({recovery_code:showCode(code)},200):fail(409,'hasCode');
+}
+if(typeof d.password!=='string')return fail(400,'badData');
 const wrong=await checkPassword(env,user.id,d.password);
 if(wrong)return wrong;
 const recovery_code=await withNewCode(env,user.id,[]);

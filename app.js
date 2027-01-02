@@ -383,9 +383,29 @@ if($('newPass').value!==$('newPass2').value)throw fault('security.mismatch');
 return [await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value})),t('security.passwordSaved')];
 });
 
-securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:$('recoveryPass').value})),t('recovery.created')]);
+securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:firstCode?undefined:$('recoveryPass').value})),t('recovery.created')]);
+
+let firstCode=false; // الحساب بلا رمز، فينشئ الأول بدون كلمة السر
+
+// من نسي كلمة السر وهو داخل حسابه: ينشئ رمزاً أولاً، ثم يدخل به
+$('passwordForgot').onclick=()=>{
+if(firstCode){
+$('passwordBox').open=false;
+$('recoveryBox').open=true;
+$('recoveryForm').querySelector('button').focus();
+return;
+}
+const name=user;
+if(!startAdding())return;
+setMode('code');
+$('authUser').value=name;
+$('authCode').focus();
+};
 
 function drawCodeState(has){
+firstCode=has===false;
+$('recoveryLabel').hidden=$('recoveryWhy').hidden=$('recoveryPass').hidden=firstCode;
+$('recoveryPass').required=!firstCode;
 $('recoveryState').textContent=has===null?'':t(has?'recovery.has':'recovery.none');
 drawNotice(has);
 }
@@ -404,13 +424,16 @@ if(ticket===profileRequest)drawCodeState(d.has_code);
 }catch(e){} // الحالة للتوضيح فقط
 }
 
-$('addAccount').onclick=()=>{
-if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
+function startAdding(){
+if(busy){$('accountsMsg').textContent=t('accounts.busy');return false;}
 askLogin();
 adding=true;
 $('authCancel').hidden=false;
 $('authUser').focus();
-};
+return true;
+}
+
+$('addAccount').onclick=startAdding;
 
 // التراجع عن إضافة حساب: نرجع للحساب المفتوح
 function stopAdding(){
@@ -689,7 +712,6 @@ if(openRecovery){
 openRecovery=false;
 $('accounts').hidden=false;
 $('accounts').open=$('recoveryBox').open=true;
-$('recoveryPass').focus();
 }
 loadAccounts(ticket);
 loadSecurity(ticket);
