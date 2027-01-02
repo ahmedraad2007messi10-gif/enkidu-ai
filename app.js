@@ -159,7 +159,6 @@ drawNotice(account.has_code);
 /* تنبيه لمن ليس عنده رمز استرجاع. "لاحقاً" يخفيه 3 أيام على هذا الجهاز */
 
 const NOTICE_REST=3*24*3600*1000;
-let openRecovery=false; // الإعدادات تفتح على قسم الرمز مباشرة
 
 function noticeKey(){return 'enkidu-notice:'+(profile?profile.public_id:user);}
 
@@ -172,9 +171,19 @@ $('codeNotice').hidden=true;
 try{localStorage.setItem(noticeKey(),Date.now());}catch(e){}
 };
 
-$('noticeCreate').onclick=()=>{
-openRecovery=true;
-location.hash='#settings';
+// البطاقة تظهر لمن ليس لديه رمز فقط، فيظهر الرمز الأول مباشرة بدون كلمة السر
+$('noticeCreate').onclick=async()=>{
+const button=$('noticeCreate');
+if(button.disabled)return;
+button.disabled=true;
+try{
+const d=await profileApi('/api/account/recovery',sendJson({}));
+drawCodeState(true);
+await saveCode(d.recovery_code);
+}catch(e){
+toast(e.message);
+}
+button.disabled=false;
 };
 
 // تحذير الإدارة يظهر مرة واحدة، ثم نخبر السيرفر حتى يمسحه
@@ -708,11 +717,6 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
-if(openRecovery){
-openRecovery=false;
-$('accounts').hidden=false;
-$('accounts').open=$('recoveryBox').open=true;
-}
 loadAccounts(ticket);
 loadSecurity(ticket);
 }
