@@ -32,6 +32,8 @@ const SERVERS_OWNED=5;
 const SERVERS_JOINED=20; // يشمل السيرفرات التي أنشأها
 const SERVERS_PER_DAY=3;
 const CHANNELS_MAX=20;
+const SECTIONS_MAX=10;
+const FIRST_SECTION='القنوات النصية';
 const FIRST_CHANNELS=['عام','الأعمال']; // تُنشأ مع كل سيرفر، ويمكن تغيير اسمها
 const CHANNEL_MESSAGES_PER_MINUTE=30;
 const SHARES_PER_HOUR=10;
@@ -1014,6 +1016,7 @@ return json({ok:true},201);
 
 /* ---------- السيرفرات والقنوات ----------
 الجداول servers وserver_members وchannels وchannel_messages وserver_bans وinvites وserver_reports: التفاصيل في migrations/0007_servers.sql
+أقسام القنوات channel_sections: التفاصيل في migrations/0008_channel_sections.sql
 (اسم messages محجوز لرسائل الأصدقاء، لذلك رسائل القنوات في channel_messages)
 كل عملية داخل سيرفر تمر من inServer أو inChannel، وهما يقرآن دور المستخدم من القاعدة في كل طلب */
 
@@ -1045,12 +1048,13 @@ channel:(env,me,id)=>env.DB.prepare(`SELECT c.name,c.server_id,c.removals,s.name
 JOIN servers s ON s.id=c.server_id JOIN server_members b ON b.server_id=c.server_id AND b.user_id=?1 WHERE c.id=?2`).bind(me,id).first(),
 // شروط العدد داخل الإضافة نفسها حتى لا يتجاوزها طلبان متزامنان
 create:async(env,me,d)=>{
-const id=randomHex(8),now=Date.now();
+const id=randomHex(8),section=randomHex(8),now=Date.now();
 const made=(await env.DB.batch([
 env.DB.prepare(`INSERT INTO servers (id,owner_id,name,description,visibility,created_at) SELECT ?2,?1,?3,?4,?5,?6
 WHERE (SELECT COUNT(*) FROM servers WHERE owner_id=?1)<?7 AND ${JOINED}<?8 RETURNING id`).bind(me,id,d.name,d.description,d.visibility,now,SERVERS_OWNED,SERVERS_JOINED),
 env.DB.prepare("INSERT INTO server_members (server_id,user_id,role,joined_at) SELECT id,owner_id,'owner',created_at FROM servers WHERE id=?1").bind(id),
-...FIRST_CHANNELS.map((name,i)=>env.DB.prepare('INSERT INTO channels (server_id,name,created_at) SELECT id,?2,created_at+?3 FROM servers WHERE id=?1').bind(id,name,i)),
+env.DB.prepare('INSERT INTO channel_sections (id,server_id,name,created_at) SELECT ?2,id,?3,created_at FROM servers WHERE id=?1').bind(id,section,FIRST_SECTION),
+...FIRST_CHANNELS.map((name,i)=>env.DB.prepare('INSERT INTO channels (server_id,section_id,name,created_at) SELECT id,?4,?2,created_at+?3 FROM servers WHERE id=?1').bind(id,name,i,section)),
 env.DB.prepare('INSERT INTO invites (code,server_id,created_by,created_at) SELECT ?2,id,owner_id,created_at FROM servers WHERE id=?1').bind(id,inviteCode())
 ]))[0].results.length>0;
 return made?id:null;
@@ -1110,9 +1114,15 @@ inviteFriend:(env,id,me,friend)=>env.DB.prepare('INSERT INTO invites (code,serve
 declineInvite:(env,me,id)=>env.DB.prepare('DELETE FROM invites WHERE server_id=?1 AND user_id=?2').bind(id,me).run(),
 inviteCount:async(env,me)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM invites WHERE user_id=?1').bind(me).first()).n,
 
-channels:async(env,id)=>(await env.DB.prepare('SELECT id,name FROM channels WHERE server_id=?1 ORDER BY created_at,id').bind(id).all()).results,
-addChannel:(env,id,name)=>env.DB.prepare('INSERT INTO channels (server_id,name,created_at) SELECT ?1,?2,?3 WHERE (SELECT COUNT(*) FROM channels WHERE server_id=?1)<?4 RETURNING id,name').bind(id,name,Date.now(),CHANNELS_MAX).first(),
-renameChannel:(env,id,name)=>env.DB.prepare('UPDATE channels SET name=?2 WHERE id=?1').bind(id,name).run(),
+channels:async(env,id)=>(await env.DB.prepare('SELECT id,name,section_id AS section FROM channels WHERE server_id=?1 ORDER BY created_at,id').bind(id).all()).results,
+// القسم يُقبل فقط إذا كان من السيرفر نفسه، وإلا تبقى القناة بدون قسم
+addChannel:(env,id,name,section)=>env.DB.prepare('INSERT INTO channels (server_id,name,created_at,section_id) SELECT ?1,?2,?3,(SELECT id FROM channel_sections WHERE id=?5 AND server_id=?1) WHERE (SELECT COUNT(*) FROM channels WHERE server_id=?1)<?4 RETURNING id,name').bind(id,name,Date.now(),CHANNELS_MAX,section).first(),
+updateChannel:(env,id,name,section)=>env.DB.prepare('UPDATE channels SET name=?2,section_id=(SELECT x.id FROM channel_sections x WHERE x.id=?3 AND x.server_id=channels.server_id) WHERE id=?1').bind(id,name,section).run(),
+sections:async(env,id)=>(await env.DB.prepare('SELECT id,name FROM channel_sections WHERE server_id=?1 ORDER BY created_at,id').bind(id).all()).results,
+addSection:(env,id,name)=>env.DB.prepare('INSERT INTO channel_sections (server_id,name,created_at) SELECT ?1,?2,?3 WHERE (SELECT COUNT(*) FROM channel_sections WHERE server_id=?1)<?4 RETURNING id,name').bind(id,name,Date.now(),SECTIONS_MAX).first(),
+renameSection:(env,server,id,name)=>env.DB.prepare('UPDATE channel_sections SET name=?3 WHERE id=?2 AND server_id=?1 RETURNING id').bind(server,id,name).first(),
+// القنوات لا تُحذف مع قسمها، بل تبقى بدون قسم
+removeSection:(env,server,id)=>env.DB.prepare('DELETE FROM channel_sections WHERE id=?2 AND server_id=?1 RETURNING id').bind(server,id).first(),
 removeChannel:(env,id)=>env.DB.prepare('DELETE FROM channels WHERE id=?1').bind(id).run(),
 
 after:async(env,me,id,from)=>(await env.DB.prepare(CHANNEL_MESSAGES+'m.id>?3 ORDER BY m.id LIMIT ?4').bind(me,id,from,MESSAGES_PAGE).all()).results,
@@ -1239,7 +1249,7 @@ if(!s)return fail(404,code?'noInvite':'noServer');
 if(s.banned)return fail(403,'banned');
 const view=serverView(s,s.role?null:code);
 if(!s.role)return json(view,200);
-return json({...view,channels:await serversDb.channels(env,s.id),invite:view.can_invite?await serversDb.link(env,s.id):null},200);
+return json({...view,sections:await serversDb.sections(env,s.id),channels:await serversDb.channels(env,s.id),invite:view.can_invite?await serversDb.link(env,s.id):null},200);
 }
 
 const updateServer=inServer('owner',async(request,env,{id})=>{
@@ -1342,30 +1352,53 @@ if(id)await serversDb.declineInvite(env,user.id,id);
 return json({ok:true},200);
 }
 
-async function readChannelName(request){
+function hexId(value){return typeof value==='string'&&/^[0-9a-f]{16}$/.test(value)?value:null;}
+
+// اسم قناة أو قسم، ومع القناة رقم قسمها (أو null). يرجع null إذا الاسم مخالف
+async function readChannel(request){
 const d=await readJson(request,1000);
 if(!d||typeof d.name!=='string')return null;
 const name=oneLine(d.name),length=[...name].length;
-return length>=2&&length<=30&&/[\p{L}\p{N}]/u.test(name)?name:null;
+return length>=2&&length<=30&&/[\p{L}\p{N}]/u.test(name)?{name,section:hexId(d.section)}:null;
 }
 
 const createChannel=inServer('mod',async(request,env,{id})=>{
-const name=await readChannelName(request);
-if(!name)return fail(400,'channelName');
-const made=await serversDb.addChannel(env,id,name);
+const d=await readChannel(request);
+if(!d)return fail(400,'channelName');
+const made=await serversDb.addChannel(env,id,d.name,d.section);
 return made?json(made,201):fail(409,'channelsFull',{max:CHANNELS_MAX});
 });
 
 const renameChannel=inChannel('mod',async(request,env,{id})=>{
-const name=await readChannelName(request);
-if(!name)return fail(400,'channelName');
-await serversDb.renameChannel(env,id,name);
+const d=await readChannel(request);
+if(!d)return fail(400,'channelName');
+await serversDb.updateChannel(env,id,d.name,d.section);
 return json({ok:true},200);
 });
 
 const deleteChannel=inChannel('mod',async(request,env,{id})=>{
 await serversDb.removeChannel(env,id);
 return json({ok:true},200);
+});
+
+const createSection=inServer('mod',async(request,env,{id})=>{
+const d=await readChannel(request);
+if(!d)return fail(400,'sectionName');
+const made=await serversDb.addSection(env,id,d.name);
+return made?json(made,201):fail(409,'sectionsFull',{max:SECTIONS_MAX});
+});
+
+// ?id=السيرفر&section=القسم
+const renameSection=inServer('mod',async(request,env,{id})=>{
+const d=await readChannel(request);
+if(!d)return fail(400,'sectionName');
+const section=hexId(new URL(request.url).searchParams.get('section'));
+return section&&await serversDb.renameSection(env,id,section,d.name)?json({ok:true},200):fail(404,'noSection');
+});
+
+const deleteSection=inServer('mod',async(request,env,{id})=>{
+const section=hexId(new URL(request.url).searchParams.get('section'));
+return section&&await serversDb.removeSection(env,id,section)?json({ok:true},200):fail(404,'noSection');
 });
 
 // محتوى العمل لا يُرسل مع القائمة، بل يطلبه الجهاز وحده من /api/channel/work عند ظهور البطاقة
@@ -1531,6 +1564,8 @@ const ROUTES={
 '/api/server/invite':{POST:renewInvite},
 '/api/server/invite/friend':{POST:inviteFriend,DELETE:declineInvite},
 '/api/server/channels':{POST:createChannel},
+'/api/server/sections':{POST:createSection},
+'/api/server/section':{POST:renameSection,DELETE:deleteSection},
 '/api/channel':{POST:renameChannel,DELETE:deleteChannel},
 '/api/channel/messages':{GET:getChannelMessages,POST:sendChannelMessage},
 '/api/channel/message':{DELETE:deleteChannelMessage},

@@ -266,6 +266,7 @@ profile=p||null;
 if(p&&changed&&location.hash==='#posts')loadStories(profileRequest);
 $('accountName').textContent=(p&&p.display_name)||user;
 drawAvatar($('accountAvatar'),p);
+drawUserBar();
 setLevel(p&&p.level);
 }
 
@@ -2171,15 +2172,19 @@ if(e.key==='ArrowRight')moveStory(i18n.rtl?-1:1);
 الأزرار هنا للعرض فقط: السيرفر يتحقق من العضوية والدور في كل طلب.
 كل نص يكتبه المستخدمون يُعرض بـ textContent، ولا يُستخدم innerHTML في هذا القسم. */
 
-const SERVER_PAGES=['servers','server','members','channel'];
+const SERVER_PAGES=['servers','members','channel']; // صفحة servers فيها لوحتان: hubHome وserver
 const isMod=role=>role==='owner'||role==='mod';
+let hubServers=null; // سيرفراتي في الشريط الجانبي. null = تحتاج تحميلاً
+let lastChannel=''; // آخر قناة فتحتها، تظهر مميزة في القائمة
 let serversCode=null; // رمز الدعوة في الرابط المفتوح
 
 function hideServerPages(){SERVER_PAGES.forEach(id=>{$(id).hidden=true;});}
 
 function setInvites(n){
-$('serverBadge').textContent=n>99?'99+':n||'';
-$('serverBadge').hidden=!n;
+for(const id of ['serverBadge','railBadge']){
+$(id).textContent=n>99?'99+':n||'';
+$(id).hidden=!n;
+}
 }
 
 // يمسح بيانات الحساب السابق من الصفحة
@@ -2187,7 +2192,10 @@ function clearServers(){
 setInvites(0);
 clearChannel();
 closePicker();
-for(const id of ['serverLists','serverBody','memberLists'])$(id).replaceChildren();
+hubServers=null;
+lastChannel='';
+$('userBarMe').replaceChildren();
+for(const id of ['railServers','serverLists','serverBody','memberLists'])$(id).replaceChildren();
 }
 
 function openServers(ticket){
@@ -2195,11 +2203,15 @@ const m=location.hash.match(/^#(?:(servers)|(server|members|channel)\/([0-9a-f]{
 const page=m&&(m[1]||m[2]||'server');
 clearChannel();
 closePicker();
-SERVER_PAGES.forEach(id=>{$(id).hidden=id!==page;});
+const hub=page==='servers'||page==='server';
+SERVER_PAGES.forEach(id=>{$(id).hidden=id==='servers'?!hub:id!==page;});
+$('hubHome').hidden=page!=='servers';
+$('server').hidden=page!=='server';
 if(!m)return false;
 if(!user){hideServerPages();showAuth();return true;}
 toggleDrawer(false);
 serversCode=m[5]||null;
+if(hub)drawHub(m[3]||'',ticket);
 if(page==='servers')loadServers(ticket);
 else if(page==='server')loadServer(m[3],ticket);
 else if(page==='members')loadMembers(m[3],ticket);
@@ -2223,7 +2235,7 @@ return e;
 }
 
 function drawServerIcon(e,src,name){
-if(!src){e.textContent=[...name||'؟'][0];return;}
+if(!src){e.textContent=[...name||'؟'][0].toUpperCase();return;}
 const img=document.createElement('img');
 img.src=src;
 img.alt='';
@@ -2281,7 +2293,8 @@ b.onclick=work;
 return b;
 }
 
-function channelNameForm(title,value,save,done,...more){
+// sections تُعطى للقناة فقط: تضيف اختيار القسم، وsection هو القسم الحالي
+function nameForm(title,label,value,save,done,{sections,section,more=[]}={}){
 const form=el('form','fields');
 const name=el('input');
 name.type='text';
@@ -2291,22 +2304,68 @@ name.maxLength=30;
 name.required=true;
 name.autocomplete='off';
 name.value=value;
-name.setAttribute('aria-label',t('channel.name'));
-name.placeholder=t('channel.name');
+name.setAttribute('aria-label',label);
+name.placeholder=label;
 const ok=el('button','primary',t('common.save'));
-form.append(name,ok);
-form.onsubmit=e=>{e.preventDefault();pickerDo(()=>save(name.value),done);};
+form.append(name);
+let pick=null;
+if(sections&&sections.length){
+pick=el('select');
+pick.setAttribute('aria-label',t('section.pick'));
+pick.append(...[{id:'',name:t('section.none')},...sections].map(x=>{
+const o=autoText('option','',x.name);
+o.value=x.id;
+return o;
+}));
+pick.value=section||'';
+form.append(pick);
+}
+form.append(ok);
+form.onsubmit=e=>{e.preventDefault();pickerDo(()=>save(name.value,pick&&pick.value||null),done);};
 openPicker(title,form,...more);
 name.focus();
 }
 
 /* صفحة السيرفرات */
 
-function serverCircle(s){
-const a=el('a','servercircle');
+// يُخزَّن آخر سيرفر مفتوح، فيعيدك إليه تبويب "السيرفرات" مباشرة
+function lastServerKey(){return 'enkidu-last-server:'+user;}
+
+document.querySelector('#tabs [data-tab=servers]').addEventListener('click',e=>{
+const last=user&&localStorage.getItem(lastServerKey());
+if(!last)return;
+e.preventDefault();
+location.hash='#server/'+last;
+});
+
+function drawRail(current){
+$('railServers').replaceChildren(...(hubServers||[]).map(s=>{
+const a=el('a','railitem');
 a.href='#server/'+s.id;
-a.append(serverIcon(s),autoText('b','',s.name));
+a.setAttribute('aria-label',s.name);
+a.title=s.name;
+if(s.id===current)a.setAttribute('aria-current','page');
+a.append(serverIcon(s));
 return a;
+}));
+if(location.hash==='#servers')$('railHome').setAttribute('aria-current','page');
+else $('railHome').removeAttribute('aria-current');
+}
+
+function drawUserBar(){
+if(profile)$('userBarMe').replaceChildren(...personLink(profile,'').childNodes);
+}
+
+async function drawHub(current,ticket){
+drawUserBar();
+drawRail(current);
+if(hubServers||location.hash==='#servers')return; // الصفحة الرئيسية تحمّل القائمة بنفسها
+try{
+const d=await profileApi('/api/servers');
+hubServers=d.servers;
+setInvites(d.invites.length);
+if(ticket===profileRequest)drawRail(current);
+}catch(e){} // لوحة السيرفر تعرض الخطأ
 }
 
 function serverRow(s,line,actions){
@@ -2341,6 +2400,7 @@ return box;
 
 async function joinServer(s,code){
 await profileApi('/api/server/join',sendJson({id:s.id,code}));
+hubServers=null;
 toast(t('server.joined'));
 refreshNews();
 if(location.hash==='#server/'+s.id)openFromLink();
@@ -2354,6 +2414,8 @@ if(!box.firstChild)box.replaceChildren(el('p','pagemsg',t('common.loading')));
 try{
 const d=await profileApi('/api/servers');
 if(ticket!==profileRequest)return;
+hubServers=d.servers;
+drawRail('');
 setInvites(d.invites.length);
 const parts=[];
 if(d.invites.length)parts.push(section(t('server.invites'),...d.invites.map(s=>serverRow(s,t('server.invitedBy',{name:nameOf({display_name:s.inviter})}),[
@@ -2362,18 +2424,14 @@ actionButton(t('friends.reject'),'',msg,async()=>{
 await profileApi('/api/server/invite/friend?id='+s.id,{method:'DELETE'});
 if(ticket===profileRequest)await loadServers(ticket);
 })]))));
-if(d.servers.length){
-const grid=el('div','serverwrap');
-grid.append(...d.servers.map(serverCircle));
-parts.push(section(t('server.mine'),grid));
-}else{
+if(!d.servers.length){
 const e=el('div','empty');
 const b=el('button','primary',t('server.create'));
 b.type='button';
 b.onclick=()=>openServerForm();
 e.append(icon('servers'),el('p','',t('server.empty')),b);
 parts.push(e);
-}
+}else if(!d.invites.length&&!d.open.length)parts.push(el('p','pagemsg',t('rail.nothing')));
 if(d.open.length)parts.push(section(t('server.open'),...d.open.map(s=>serverRow(s,t('server.members',{n:s.members}),[actionButton(t('server.join'),'',msg,()=>joinServer(s))]))));
 box.replaceChildren(...parts);
 }catch(e){
@@ -2385,72 +2443,135 @@ $('serverAdd').onclick=()=>openServerForm();
 
 /* صفحة سيرفر واحد: القنوات للعضو، وبطاقة التعريف مع زر الانضمام لغيره */
 
+function serverCard(s){
+const head=el('div','serverhead');
+head.append(serverIcon(s,'big'),autoText('strong','',s.name),el('small','',t('visibility.'+s.visibility)+' · '+t('server.members',{n:s.members})));
+if(s.description)head.append(autoText('p','',s.description));
+return head;
+}
+
 async function loadServer(id,ticket){
 const box=$('serverBody'),msg=$('serverMsg'),code=serversCode;
 box.replaceChildren();
-$('serverTitle').textContent='';
-$('serverEdit').hidden=true;
+$('serverHead').hidden=$('serverTools').hidden=true;
+$('channelSearch').value='';
 msg.textContent=t('common.loading');
 let s;
 try{
 s=await profileApi('/api/server?'+(code?'code='+code:'id='+id));
 }catch(e){
-if(ticket===profileRequest)msg.textContent=e.message;
+if(ticket!==profileRequest)return;
+msg.textContent=e.message;
+// طُردت أو حُذف السيرفر: لا نعيد فتحه، ونحدّث الشريط
+if(e.status===403||e.status===404){
+if(localStorage.getItem(lastServerKey())===id)localStorage.removeItem(lastServerKey());
+hubServers=null;
+drawHub('',ticket);
+}
 return;
 }
 if(ticket!==profileRequest)return;
 msg.textContent='';
-$('serverTitle').textContent=s.name;
-const head=el('div','serverhead');
-head.append(serverIcon(s,'big'),autoText('strong','',s.name),el('small','',t('visibility.'+s.visibility)+' · '+t('server.members',{n:s.members})));
-if(s.description)head.append(autoText('p','',s.description));
 if(!s.role){
-const row=el('div','prow');
+const head=serverCard(s),row=el('div','prow');
 row.append(actionButton(t('server.join'),'primary',msg,()=>joinServer(s,code)));
 head.append(row);
 box.replaceChildren(head);
 return;
 }
-const row=el('div','prow');
-if(s.invite){
-const b=el('button','primary',t('server.invite'));
-b.type='button';
-b.onclick=()=>shareLink('#invite/'+s.invite,s.name);
-row.append(b);
-}
-const people=el('a','secondary',t('server.membersTitle'));
-people.href='#members/'+s.id;
-row.append(people);
-head.append(row);
+localStorage.setItem(lastServerKey(),s.id);
+drawRail(s.id);
 const reload=()=>{if(ticket===profileRequest)loadServer(s.id,ticket);};
-const list=s.channels.map(c=>{
-const line=el('div','channelrow');
+const invite=()=>shareLink('#invite/'+s.invite,s.name);
+$('serverTitle').textContent=s.name;
+$('serverHead').hidden=$('serverTools').hidden=false;
+$('serverHead').onclick=()=>openServerMenu(s,invite,reload);
+$('serverInvite').hidden=!s.invite;
+$('serverInvite').onclick=invite;
+const draw=()=>drawChannels(s,$('channelSearch').value,reload);
+$('channelSearch').oninput=draw;
+draw();
+}
+
+// قائمة السيرفر: تُفتح من اسمه بالأعلى
+function openServerMenu(s,invite,reload){
+const go=(key,name,work,cls)=>pickerRow(t(key),icon(name),work,cls);
+const rows=[go('server.membersTitle','friends',()=>{location.hash='#members/'+s.id;})];
+if(s.invite)rows.push(go('server.invite','invite',()=>{closePicker();invite();}));
+if(isMod(s.role))rows.push(go('channel.add','hash',()=>addChannel(s,null,reload)),
+go('section.add','plus',()=>nameForm(t('section.add'),t('section.name'),'',name=>profileApi('/api/server/sections?id='+s.id,sendJson({name})),reload)));
+if(s.role==='owner')rows.push(go('server.settings','gear',()=>{closePicker();openServerForm(s);}));
+else rows.push(go('server.leave','x',()=>{
+if(confirm(t('server.confirmLeave')))pickerDo(()=>profileApi('/api/server/leave?id='+s.id,{method:'POST'}),()=>{
+localStorage.removeItem(lastServerKey());
+hubServers=null;
+location.hash='#servers';
+});
+},'danger'));
+openPicker(s.name,serverCard(s),...rows);
+}
+
+function addChannel(s,section,reload){
+nameForm(t('channel.add'),t('channel.name'),'',(name,section)=>profileApi('/api/server/channels?id='+s.id,sendJson({name,section})),reload,{sections:s.sections,section});
+}
+
+/* القنوات داخل أقسامها. القنوات بدون قسم تظهر أولاً. الأقسام المطوية محفوظة على الجهاز */
+
+const CLOSED_KEY='enkidu-closed-sections';
+
+function closedSections(){
+try{return new Set(JSON.parse(localStorage.getItem(CLOSED_KEY)||'[]'));}catch(e){return new Set();}
+}
+
+function drawChannels(s,search,reload){
+const text=search.trim().toLowerCase(),mod=isMod(s.role),closed=closedSections();
+const shown=s.channels.filter(c=>c.name.toLowerCase().includes(text));
+const row=c=>{
+const line=el('div','channelrow'+(c.id===lastChannel?' current':''));
 const a=el('a');
 a.href='#channel/'+c.id;
 a.append(icon('hash'),autoText('b','',c.name));
 line.append(a);
-if(isMod(s.role))line.append(iconButton('edit',t('channel.edit',{name:c.name}),()=>{
+if(mod)line.append(iconButton('edit',t('channel.edit',{name:c.name}),()=>{
 const del=el('button','secondary danger',t('channel.delete'));
 del.type='button';
 del.onclick=()=>{if(confirm(t('channel.confirmDelete')))pickerDo(()=>profileApi('/api/channel?id='+c.id,{method:'DELETE'}),reload);};
-channelNameForm(t('channel.edit',{name:c.name}),c.name,name=>profileApi('/api/channel?id='+c.id,sendJson({name})),reload,del);
+nameForm(t('channel.edit',{name:c.name}),t('channel.name'),c.name,(name,section)=>profileApi('/api/channel?id='+c.id,sendJson({name,section})),reload,{sections:s.sections,section:c.section,more:[del]});
 }));
 return line;
-});
-box.replaceChildren(head,section(t('channel.list'),...list.length?list:[el('p','pagemsg',t('channel.none'))]));
-if(isMod(s.role)){
-const add=el('button','secondary',t('channel.add'));
-add.type='button';
-add.onclick=()=>channelNameForm(t('channel.add'),'',name=>profileApi('/api/server/channels?id='+s.id,sendJson({name})),reload);
-box.append(add);
+};
+const parts=shown.filter(c=>!c.section).map(row);
+for(const x of s.sections){
+const list=shown.filter(c=>c.section===x.id);
+if(text&&!list.length)continue;
+const box=el('section'),head=el('div','sectionhead'),body=el('div');
+const toggle=el('button');
+toggle.type='button';
+toggle.append(autoText('b','',x.name),icon('down'));
+const show=open=>{body.hidden=!open;toggle.setAttribute('aria-expanded',open);};
+show(!!text||!closed.has(x.id)); // نتائج البحث تظهر حتى لو كان القسم مطوياً
+toggle.onclick=()=>{
+const now=closedSections();
+if(body.hidden)now.delete(x.id);else now.add(x.id);
+localStorage.setItem(CLOSED_KEY,JSON.stringify([...now]));
+show(body.hidden);
+};
+head.append(toggle);
+if(mod){
+head.append(iconButton('edit',t('channel.edit',{name:x.name}),()=>{
+const url='/api/server/section?id='+s.id+'&section='+x.id;
+const del=el('button','secondary danger',t('section.delete'));
+del.type='button';
+del.onclick=()=>{if(confirm(t('section.confirmDelete')))pickerDo(()=>profileApi(url,{method:'DELETE'}),reload);};
+nameForm(t('channel.edit',{name:x.name}),t('section.name'),x.name,name=>profileApi(url,sendJson({name})),reload,{more:[del]});
+}),iconButton('plus',t('section.addChannel',{name:x.name}),()=>addChannel(s,x.id,reload)));
 }
-$('serverEdit').hidden=s.role!=='owner';
-$('serverEdit').onclick=()=>openServerForm(s);
-if(s.role!=='owner')box.append(actionButton(t('server.leave'),'secondary danger',msg,async()=>{
-if(!confirm(t('server.confirmLeave')))return;
-await profileApi('/api/server/leave?id='+s.id,{method:'POST'});
-location.hash='#servers';
-}));
+body.append(...list.map(row));
+box.append(head,body);
+parts.push(box);
+}
+if(!shown.length&&(text||!s.sections.length))parts.push(el('p','pagemsg',t(text?'rail.noResults':'channel.none')));
+$('serverBody').replaceChildren(...parts);
 }
 
 /* إنشاء سيرفر أو الانضمام برابط، ونفس النموذج لتعديل السيرفر */
@@ -2548,10 +2669,12 @@ serverFormDo(async open=>{
 if(s){
 await profileApi('/api/server?id='+s.id,sendJson(data));
 await saveServerImage(s.id,image);
+hubServers=null;
 if(open())openFromLink();
 return;
 }
 const {id}=await profileApi('/api/servers',sendJson(data));
+hubServers=null;
 // السيرفر أُنشئ فعلاً، فخلل الصورة لا يعيد المستخدم للنموذج حتى لا ينشئه مرتين
 try{await saveServerImage(id,image);}catch(err){toast(t('server.iconFailed'));}
 if(open())location.hash='#server/'+id;
@@ -2571,6 +2694,8 @@ $('deleteServer').onclick=()=>{
 const s=editing;
 if(confirm(t('server.confirmDelete')))serverFormDo(async open=>{
 await profileApi('/api/server?id='+s.id,{method:'DELETE'});
+localStorage.removeItem(lastServerKey());
+hubServers=null;
 if(open())location.hash='#servers';
 });
 };
@@ -2687,6 +2812,7 @@ $('channelForm').hidden=true;
 function channelOpen(talk){return channel===talk&&talk.ticket===profileRequest;}
 
 async function openChannel(id,ticket){
+lastChannel=id;
 const talk=channel={id,ticket,last:null,lastId:0,firstId:0,removals:0,role:'',server:'',timer:0,loading:null,works:new Map()};
 $('channelBack').href='#servers';
 $('channelMsg').textContent=t('common.loading');
