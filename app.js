@@ -17,6 +17,7 @@ let busy=false;
 let chatError=null; // [مفتاح الرسالة، قيمها] حتى تتبع لغة الواجهة
 let user=localStorage.getItem(USER_KEY)||'';
 let registering=false;
+let adding=false; // شاشة الدخول مفتوحة لإضافة حساب، والحساب الحالي ما زال مفتوحاً
 
 /* ---------- الحساب ---------- */
 
@@ -33,6 +34,8 @@ $('authMsg').textContent='';
 
 function showAuth(msg){
 setMode(false);
+adding=false;
+$('authCancel').hidden=true;
 $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
 if(location.hash==='#profile')closeProfile();
@@ -111,6 +114,7 @@ body:JSON.stringify({username:$('authUser').value,password:$('authPass').value})
 const d=await r.json().catch(()=>({}));
 if(r.ok){
 $('authForm').reset();
+if(adding){openAccount(d.username);return;}
 enter(d);
 openFromLink();
 }else{
@@ -127,6 +131,8 @@ if(busy)return;
 try{
 const r=await fetch('/api/logout',{method:'POST'});
 if(!r.ok)throw new Error();
+const next=(await r.json()).username;
+if(next){openAccount(next);return;}
 }catch(e){
 alert(t('auth.logoutFailed'));
 return;
@@ -141,6 +147,94 @@ render();
 $('quota').hidden=true;
 showAuth();
 }
+
+/* تبديل الحسابات: السيرفر يحفظ الجلسات، وهنا القائمة فقط */
+
+// إعادة تحميل الصفحة تضمن ألا يبقى أي شيء من الحساب السابق
+function openAccount(name){
+localStorage.setItem(USER_KEY,name);
+history.replaceState(null,'','#profile');
+location.reload();
+}
+
+// تبدّل الحساب من نافذة أخرى، فلا نكمل هنا باسم الحساب القديم
+window.addEventListener('storage',e=>{
+if(e.key===USER_KEY&&(e.newValue||'')!==user)location.reload();
+});
+
+async function loadAccounts(ticket){
+const msg=$('accountsMsg');
+$('accounts').hidden=!user;
+$('addAccount').hidden=true;
+$('accountList').replaceChildren();
+if(!user)return;
+msg.textContent=t('common.loading');
+try{
+const d=await profileApi('/api/accounts');
+if(ticket!==profileRequest)return;
+msg.textContent='';
+$('accountList').replaceChildren(...d.accounts.map(a=>accountRow(a,msg)));
+$('addAccount').hidden=d.accounts.length>=d.max;
+}catch(e){
+if(ticket===profileRequest)msg.textContent=e.message;
+}
+}
+
+function accountRow(a,msg){
+const row=el('div','accountrow');
+const open=el('button','author');
+open.type='button';
+const pic=el('span','avatar');
+drawAvatar(pic,a);
+const who=el('span','who');
+const name=el('b','',a.display_name||a.username);
+const handle=el('small','',a.username);
+name.dir=handle.dir='auto';
+who.append(name,handle);
+open.append(pic,who);
+row.append(open);
+if(a.current){
+open.disabled=true;
+row.setAttribute('aria-current','true');
+row.append(el('small','',t('accounts.current')),icon('check'));
+return row;
+}
+const change=async(method,done)=>{
+if(busy){msg.textContent=t('accounts.busy');return;}
+const buttons=$('accounts').querySelectorAll('button:not(:disabled)');
+buttons.forEach(b=>{b.disabled=true;});
+msg.textContent='';
+try{
+done(await profileApi('/api/accounts?id='+a.public_id,{method}));
+}catch(e){
+msg.textContent=e.message;
+buttons.forEach(b=>{b.disabled=false;});
+}
+};
+open.onclick=()=>change('POST',d=>openAccount(d.username));
+row.append(iconButton('x',t('accounts.remove',{name:a.username}),()=>{
+if(confirm(t('accounts.confirmRemove',{name:a.username})))change('DELETE',()=>loadAccounts(profileRequest));
+}));
+return row;
+}
+
+$('addAccount').onclick=()=>{
+if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
+askLogin();
+adding=true;
+$('authCancel').hidden=false;
+$('authUser').focus();
+};
+
+// التراجع عن إضافة حساب: نرجع للحساب المفتوح
+function stopAdding(){
+adding=false;
+$('authForm').reset();
+$('authCancel').hidden=$('auth').hidden=true;
+checkSession();
+}
+
+$('authCancel').onclick=()=>openFromLink();
 
 async function checkSession(){
 if(!user){showAuth();return;}
@@ -322,6 +416,7 @@ openFromLink();
 
 // #profile = ملفي، و #settings = الإعدادات، و #library = مكتبة أعمالي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد، و #servers و #server/xxxx و #members/xxxx و #channel/xxxx و #invite/رمز = السيرفرات
 async function openFromLink(){
+if(adding)stopAdding();
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
 const own=location.hash==='#profile';
@@ -350,7 +445,10 @@ if(!user){$('library').hidden=true;showAuth();return;}
 toggleDrawer(false);
 loadLibrary(ticket);
 }
-if(settings)toggleDrawer(false);
+if(settings){
+toggleDrawer(false);
+loadAccounts(ticket);
+}
 $('dm').hidden=!dm;
 if(friends||dm){
 if(!user){$('friends').hidden=$('dm').hidden=true;showAuth();return;}
@@ -412,6 +510,7 @@ setLevel($('accountLevel').dataset.level);
 $('searchResults').replaceChildren();
 $('friendLists').replaceChildren();
 $('friendsMsg').textContent='';
+if(!$('settings').hidden)loadAccounts(profileRequest);
 // الرد الذي يُكتب الآن ليس محفوظاً بعد، فنعيده كما هو
 const live=busy&&messages.lastChild;
 render();
@@ -3510,7 +3609,8 @@ sendMessage();
 
 document.addEventListener('keydown',e=>{
 if(e.key!=='Escape'||$('picker').open)return; // القائمة السفلية تغلق نفسها
-if(!$('storySheet').hidden)closeSheet();
+if(adding)openFromLink();
+else if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
 else if(!$('storyNew').hidden)closeStoryNew();
 else if(!$('player').hidden)closePlayer();
