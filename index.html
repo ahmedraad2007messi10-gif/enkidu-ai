@@ -175,6 +175,18 @@
 <button id="saveProfile" class="primary" type="submit" data-i18n="common.save"></button>
 <button class="secondary" type="button" onclick="editProfile(false)" data-i18n="common.back"></button>
 </form>
+<details id="usernameBox" class="drop">
+<summary><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span data-i18n="security.username"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<form id="usernameForm" class="fields">
+<label for="newUsername" data-i18n="security.newUsername"></label>
+<input id="newUsername" type="text" dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="3" maxlength="20" required>
+<small id="usernameHint"></small>
+<label for="usernamePass" data-i18n="security.current"></label>
+<input id="usernamePass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
+<div class="pagemsg" role="status"></div>
+<button class="primary" type="submit" data-i18n="common.save"></button>
+</form>
+</details>
 </section>
 
 <section id="settings" class="page" aria-labelledby="settingsTitle" hidden>
@@ -189,22 +201,7 @@
 <div id="accountList"></div>
 <div id="accountsMsg" class="pagemsg" role="status"></div>
 <button id="addAccount" class="secondary" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="accounts.add"></span></button>
-</div>
-</details>
-<div id="security" hidden>
-<details name="settings">
-<summary><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span data-i18n="security.username"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
-<form id="usernameForm" class="fields">
-<label for="newUsername" data-i18n="security.newUsername"></label>
-<input id="newUsername" type="text" dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="3" maxlength="20" required>
-<small id="usernameHint"></small>
-<label for="usernamePass" data-i18n="security.current"></label>
-<input id="usernamePass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
-<div class="pagemsg" role="status"></div>
-<button class="primary" type="submit" data-i18n="common.save"></button>
-</form>
-</details>
-<details name="settings">
+<details id="passwordBox" class="drop">
 <summary><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span data-i18n="security.password"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
 <form id="passwordForm" class="fields">
 <input id="passwordUser" type="text" autocomplete="username" readonly hidden>
@@ -220,6 +217,7 @@
 </form>
 </details>
 </div>
+</details>
 <form id="themeForm">
 <details name="settings">
 <summary><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span data-i18n="settings.theme"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>

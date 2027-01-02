@@ -273,16 +273,19 @@ legend{padding:0 0 8px}
 .accountrow>.i{flex:none;color:var(--brand)}
 .accountrow .iconbtn{color:var(--soft)}
 #addAccount{margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px}
-#settingsList details{margin-top:8px;border-radius:14px;background:var(--card)}
-#settingsList summary{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;border-radius:14px;cursor:pointer;list-style:none}
-#settingsList summary::-webkit-details-marker{display:none}
-#settingsList summary span{flex:1}
-#settingsList [open]>summary .i:last-child{transform:rotate(180deg)}
-#security form,#settingsList .inside,#settingsList fieldset{margin:0;padding:4px 14px 16px}
+#settingsList>details,#themeForm>details,.drop{margin-top:8px;border-radius:14px;background:var(--card)}
+#settingsList summary,.drop>summary{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;border-radius:14px;cursor:pointer;list-style:none}
+#settingsList summary::-webkit-details-marker,.drop>summary::-webkit-details-marker{display:none}
+#settingsList summary span,.drop>summary span{flex:1}
+#settingsList [open]>summary .i:last-child,.drop[open]>summary .i:last-child{transform:rotate(180deg)}
+#usernameBox{margin:0 16px 28px}
+#profileForm[hidden]+#usernameBox{display:none}
+#settingsList .drop{background:var(--card2)}
+.drop form,#settingsList .inside,#settingsList fieldset{margin:0;padding:4px 14px 16px}
 #settingsList .choice:has(:checked),#settingsList .accountrow[aria-current]{background:var(--bg)}
-#security input{background:var(--bg)}
-#security input:disabled,#security button:disabled,#eName:read-only{opacity:.5}
-#security small{color:var(--soft)}
+#profile .drop input,#settingsList .drop input{background:var(--bg)}
+#profile .drop input:disabled,.drop button:disabled,#eName:read-only{opacity:.5}
+.drop small{color:var(--soft)}
 .pcard{align-items:center;padding:8px 16px 28px}
 .pcard label{align-self:flex-start}
 .pcard small{text-align:center}

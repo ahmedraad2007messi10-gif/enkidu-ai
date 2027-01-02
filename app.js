@@ -257,19 +257,10 @@ return row;
 
 /* تغيير اسم المستخدم وكلمة السر */
 
-async function loadSecurity(ticket){
-$('security').hidden=!user;
-if(!user)return;
-$('passwordUser').value=user;
-for(const form of [$('usernameForm'),$('passwordForm')]){
-form.reset();
-form.querySelector('.pagemsg').textContent='';
-}
-drawUsernameHint(0);
-try{
-const d=await profileApi('/api/account');
-if(ticket===profileRequest)drawUsernameHint(d.username_days);
-}catch(e){} // السيرفر يفحص المدة عند الحفظ أيضاً
+function closeForm(box){
+box.open=false;
+box.querySelector('form').reset();
+box.querySelector('.pagemsg').textContent='';
 }
 
 function drawUsernameHint(days){
@@ -302,8 +293,6 @@ securityForm($('usernameForm'),async()=>{
 const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value,password:$('usernamePass').value}));
 return ()=>{
 enter(d);
-$('passwordUser').value=user;
-loadAccounts(profileRequest);
 drawUsernameHint(30);
 return t('security.usernameSaved',{name:d.username});
 };
@@ -527,19 +516,23 @@ $('eName').value=profile.display_name||'';
 $('eBio').value=profile.bio;
 $('profileView').hidden=true;
 $('profileForm').hidden=false;
-loadNameHint(profileRequest);
+closeForm($('usernameBox'));
+loadWaits(profileRequest);
 }
 
-// يقفل حقل الاسم إذا لم تنته مدة الانتظار، وتبقى النبذة والصور قابلة للتعديل
-async function loadNameHint(ticket){
+// يقفل اسم العرض أو اسم المستخدم إذا لم تنته مدة انتظاره، وتبقى النبذة والصور قابلة للتعديل
+async function loadWaits(ticket){
 const draw=days=>{
 $('eName').readOnly=days>0;
 $('eNameHint').textContent=days?t('error.displayNameWait',{n:days}):t('profile.nameHint');
 };
 draw(0);
+drawUsernameHint(0);
 try{
 const d=await profileApi('/api/account');
-if(ticket!==profileRequest||!d.name_days)return;
+if(ticket!==profileRequest)return;
+drawUsernameHint(d.username_days);
+if(!d.name_days)return;
 $('eName').value=profile.display_name||'';
 draw(d.name_days);
 }catch(e){} // السيرفر يفحص المدة عند الحفظ أيضاً
@@ -584,8 +577,9 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
+closeForm($('passwordBox'));
+$('passwordUser').value=user;
 loadAccounts(ticket);
-loadSecurity(ticket);
 }
 $('dm').hidden=!dm;
 if(friends||dm){
@@ -648,10 +642,7 @@ setLevel($('accountLevel').dataset.level);
 $('searchResults').replaceChildren();
 $('friendLists').replaceChildren();
 $('friendsMsg').textContent='';
-if(!$('settings').hidden){
-loadAccounts(profileRequest);
-loadSecurity(profileRequest);
-}
+if(!$('settings').hidden)loadAccounts(profileRequest);
 // الرد الذي يُكتب الآن ليس محفوظاً بعد، فنعيده كما هو
 const live=busy&&messages.lastChild;
 render();
