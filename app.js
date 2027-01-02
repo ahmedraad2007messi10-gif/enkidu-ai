@@ -264,7 +264,6 @@ $('passwordUser').value=user;
 for(const form of [$('usernameForm'),$('passwordForm')]){
 form.reset();
 form.querySelector('.pagemsg').textContent='';
-form.parentElement.open=false;
 }
 drawUsernameHint(0);
 try{
@@ -584,6 +583,7 @@ loadLibrary(ticket);
 }
 if(settings){
 toggleDrawer(false);
+$('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
 loadAccounts(ticket);
 loadSecurity(ticket);
 }

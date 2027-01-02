@@ -263,8 +263,7 @@ legend{padding:0 0 8px}
 .choice input{position:absolute;opacity:0}
 .choice b,.choice small{display:block;font-weight:400;line-height:1.5}
 .choice b{font-weight:600}
-#accounts,#security{padding:4px 16px 20px}
-#accounts h2,#security h2{margin:0;padding:0 0 8px;font-size:inherit;font-weight:600}
+#settingsList{padding:4px 16px 28px}
 .accountrow{display:flex;align-items:center;gap:10px;min-height:66px;padding:0 14px;border:1px solid transparent;border-radius:14px}
 .accountrow[aria-current]{border-color:var(--brand);background:var(--card)}
 .accountrow .author{flex:1;padding:10px 0;text-align:start;color:inherit}
@@ -274,12 +273,13 @@ legend{padding:0 0 8px}
 .accountrow>.i{flex:none;color:var(--brand)}
 .accountrow .iconbtn{color:var(--soft)}
 #addAccount{margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px}
-#security details{margin-top:8px;border-radius:14px;background:var(--card)}
-#security summary{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;border-radius:14px;cursor:pointer;list-style:none}
-#security summary::-webkit-details-marker{display:none}
-#security summary span{flex:1}
-#security [open]>summary .i:last-child{transform:rotate(180deg)}
-#security form{padding:4px 14px 16px}
+#settingsList details{margin-top:8px;border-radius:14px;background:var(--card)}
+#settingsList summary{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;border-radius:14px;cursor:pointer;list-style:none}
+#settingsList summary::-webkit-details-marker{display:none}
+#settingsList summary span{flex:1}
+#settingsList [open]>summary .i:last-child{transform:rotate(180deg)}
+#security form,#settingsList .inside,#settingsList fieldset{margin:0;padding:4px 14px 16px}
+#settingsList .choice:has(:checked),#settingsList .accountrow[aria-current]{background:var(--bg)}
 #security input{background:var(--bg)}
 #security input:disabled,#security button:disabled,#eName:read-only{opacity:.5}
 #security small{color:var(--soft)}
@@ -287,7 +287,7 @@ legend{padding:0 0 8px}
 .pcard label{align-self:flex-start}
 .pcard small{text-align:center}
 
-#themeForm{padding:4px 16px 28px}
+#themeForm>small{display:block;margin-top:14px;text-align:center;color:var(--soft)}
 
 /* الملف الشخصي */
 /* الغلاف بطاقة، والصورة تجلس في فجوة مقصوصة من زاويته */

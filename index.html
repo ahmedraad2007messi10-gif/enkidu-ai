@@ -182,15 +182,17 @@
 <a class="iconbtn" href="#profile" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></a>
 <h1 id="settingsTitle" data-i18n="settings.title"></h1>
 </div>
-<section id="accounts" aria-labelledby="accountsTitle" hidden>
-<h2 id="accountsTitle" data-i18n="accounts.title"></h2>
+<div id="settingsList">
+<details id="accounts" name="settings" hidden>
+<summary><svg class="i" aria-hidden="true"><use href="#i-friends"/></svg><span data-i18n="accounts.title"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<div class="inside">
 <div id="accountList"></div>
 <div id="accountsMsg" class="pagemsg" role="status"></div>
 <button id="addAccount" class="secondary" type="button" hidden><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="accounts.add"></span></button>
-</section>
-<section id="security" aria-labelledby="securityTitle" hidden>
-<h2 id="securityTitle" data-i18n="security.title"></h2>
-<details>
+</div>
+</details>
+<div id="security" hidden>
+<details name="settings">
 <summary><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span data-i18n="security.username"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
 <form id="usernameForm" class="fields">
 <label for="newUsername" data-i18n="security.newUsername"></label>
@@ -202,7 +204,7 @@
 <button class="primary" type="submit" data-i18n="common.save"></button>
 </form>
 </details>
-<details>
+<details name="settings">
 <summary><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg><span data-i18n="security.password"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
 <form id="passwordForm" class="fields">
 <input id="passwordUser" type="text" autocomplete="username" readonly hidden>
@@ -217,20 +219,25 @@
 <button class="primary" type="submit" data-i18n="common.save"></button>
 </form>
 </details>
-</section>
-<form id="themeForm" class="fields">
-<fieldset>
-<legend data-i18n="settings.theme"></legend>
+</div>
+<form id="themeForm">
+<details name="settings">
+<summary><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span data-i18n="settings.theme"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<fieldset data-i18n-attr="aria-label=settings.theme">
 <label class="choice"><input type="radio" name="theme" value="auto"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span><b data-i18n="settings.auto"></b><small data-i18n="settings.autoHint"></small></span></label>
 <label class="choice"><input type="radio" name="theme" value="light"><svg class="i" aria-hidden="true"><use href="#i-sun"/></svg><span><b data-i18n="settings.light"></b><small data-i18n="settings.lightHint"></small></span></label>
 <label class="choice"><input type="radio" name="theme" value="dark"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg><span><b data-i18n="settings.dark"></b><small data-i18n="settings.darkHint"></small></span></label>
 </fieldset>
-<fieldset>
-<legend data-i18n="settings.language"></legend>
+</details>
+<details name="settings">
+<summary><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg><span data-i18n="settings.language"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<fieldset data-i18n-attr="aria-label=settings.language">
 <div id="langList"></div>
 </fieldset>
+</details>
 <small data-i18n="settings.savedNote"></small>
 </form>
+</div>
 </section>
 
 <section id="friends" class="page" aria-labelledby="friendsTitle" hidden>
