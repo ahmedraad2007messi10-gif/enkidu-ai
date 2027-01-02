@@ -1,7 +1,23 @@
 const MODELS=['gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash'];
 const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
 
-const FREE_DAILY_LIMIT=50; // عدد الرسائل اليومية للحساب المجاني
+// القيم الافتراضية للباقات والقواعد. ما يحفظه المدير في جدول settings يأتي بدلها
+const DEFAULT_PLANS={free:{name:'المجانية',daily:50}}; // daily = عدد رسائل المساعد في اليوم
+const DEFAULT_RULES={
+auto_ban:false, // مغلق: تنبيهات فقط
+login_fails:10, // محاولات دخول خاطئة من نفس الشبكة خلال 15 دقيقة
+messages_per_minute:30,
+repeat_message:5, // نفس الرسالة متتالية خلال 10 دقائق
+accounts_per_ip:5, // حسابات جديدة من نفس الشبكة في اليوم
+banned_words:[]
+}; // الرقم 0 يوقف القاعدة
+const MINUTE=60*1000;
+const ADMIN_HOURS=12;
+const ADMIN_LOGIN_FAILS=5;
+const ADMIN_LOGIN_BLOCK=15*MINUTE;
+const USERS_SHOWN=500;
+const PREVIEW_MAX=300;
+const DEFAULT_RANK='عضو';
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
@@ -51,13 +67,17 @@ return json({error:{key:'error.'+key,params,code}},status,headers);
 
 /* ---------- قاعدة البيانات ----------
 الأعمدة المستخدمة:
-users: id (رقم تلقائي), username, pass_hash, salt, created_at (بالميلي ثانية)
+users: id (رقم تلقائي), username, pass_hash, salt, plan, role, created_at (بالميلي ثانية)، وأعمدة الإدارة في migrations/0010_admin.sql
 usage: user_id, day, count  مع مفتاح فريد على (user_id, day)
 profiles: التفاصيل في migrations/0001_profiles.sql
-posts, likes, comments, reports: التفاصيل في migrations/0002_posts.sql
+posts, likes, comments: التفاصيل في migrations/0002_posts.sql
+content_reports (كل البلاغات), alerts, settings, admin_log, rate_limits: التفاصيل في migrations/0010_admin.sql
 covers: التفاصيل في migrations/0003_covers.sql */
 
-const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank';
+const verifiedOf=alias=>'(SELECT u.verified FROM users u WHERE u.id='+alias+'.user_id) AS verified';
+// جدول profiles يجب أن يحمل الاسم p في كل استعلام يستخدمها
+const PROFILE_COLUMNS='public_id,display_name,bio,avatar IS NOT NULL AS has_avatar,avatar_version,level,xp,rank,'+verifiedOf('p');
+const USER_COLUMNS='id,username,plan,bonus,banned,ban_reason,pending_warning';
 
 // من يحق له رؤية المنشور p؟ ?1 هو رقم المشاهد (أو null للزائر). كل استعلامات المنشورات تمر من هنا.
 // علامة + تمنع SQLite من استخدام فهرس لهذه الشروط، حتى تمشي التغذية على فهرس الوقت posts_recent وتقرأ صفحة واحدة فقط
@@ -67,7 +87,7 @@ AND ((f.requester_id=?1 AND f.addressee_id=${p}.user_id) OR (f.requester_id=${p}
 }
 const VISIBLE=visible('p');
 const POST_COLUMNS=`p.id,p.type,p.title,p.description,p.visibility,p.created_at,p.user_id=?1 AS mine,
-a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,
+a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,a.rank,${verifiedOf('a')},
 (SELECT COUNT(*) FROM likes WHERE post_id=p.id) AS likes,
 (SELECT COUNT(*) FROM comments WHERE post_id=p.id) AS comments,
 EXISTS(SELECT 1 FROM likes WHERE post_id=p.id AND user_id=?1) AS liked`;
@@ -80,30 +100,32 @@ SELECT id FROM up ORDER BY n DESC LIMIT 1) AS root,
 EXISTS(SELECT 1 FROM posts q WHERE q.remix_of=p.id AND ${visible('q')}) AS grown`;
 const FAMILY_MAX=40;
 
+const REPORT_AGAIN="ON CONFLICT (type,target_id,reporter_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at,status='open'";
+
 const db={
 // يرجع null إذا كان الاسم محجوزاً
-createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING id,username').bind(username,hash,salt,Date.now()).first(),
-userByName:(env,username)=>env.DB.prepare('SELECT id,username,pass_hash,salt FROM users WHERE username=?1').bind(username).first(),
-userById:(env,id)=>env.DB.prepare('SELECT id,username FROM users WHERE id=?1').bind(id).first(),
+createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING '+USER_COLUMNS).bind(username,hash,salt,Date.now()).first(),
+userByName:(env,username)=>env.DB.prepare('SELECT pass_hash,salt,'+USER_COLUMNS+' FROM users WHERE username=?1').bind(username).first(),
+userById:(env,id)=>env.DB.prepare('SELECT '+USER_COLUMNS+' FROM users WHERE id=?1').bind(id).first(),
 usedOn:async(env,id,day)=>{
 const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?2').bind(id,day).first();
 return r?r.count:0;
 },
 // يحجز رسالة بعملية واحدة، ويرجع null إذا خلص الحد اليومي
-takeMessage:(env,id,day,limit=FREE_DAILY_LIMIT)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,limit).first(),
+takeMessage:(env,id,day,limit)=>env.DB.prepare('INSERT INTO usage (user_id,day,count) VALUES (?1,?2,1) ON CONFLICT (user_id,day) DO UPDATE SET count=count+1 WHERE count<?3 RETURNING count').bind(id,day,limit).first(),
 returnMessage:(env,id,day)=>env.DB.prepare('UPDATE usage SET count=count-1 WHERE user_id=?1 AND day=?2 AND count>0').bind(id,day).run(),
 // ينشئ البروفايل إذا ما كان موجوداً، ينفّذ التعديل (إن وجد)، ويرجع البروفايل
 profile:async(env,id,change)=>{
 const steps=[env.DB.prepare('INSERT INTO profiles (user_id) VALUES (?1) ON CONFLICT (user_id) DO NOTHING').bind(id)];
 if(change)steps.push(change);
-steps.push(env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE user_id=?1').bind(id));
+steps.push(env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles p WHERE user_id=?1').bind(id));
 return (await env.DB.batch(steps)).pop().results[0];
 },
 saveProfile:(env,id,name,bio)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET display_name=?2,bio=?3 WHERE user_id=?1').bind(id,name,bio)),
 saveAvatar:(env,id,bytes)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET avatar=?2,avatar_version=avatar_version+1 WHERE user_id=?1').bind(id,bytes)),
 addXp:(env,id)=>db.profile(env,id,env.DB.prepare('UPDATE profiles SET xp=xp+?2 WHERE user_id=?1').bind(id,XP_PER_MESSAGE)),
 raiseLevel:(env,id,level)=>env.DB.prepare('UPDATE profiles SET level=?2 WHERE user_id=?1 AND level<?2').bind(id,level).run(),
-publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE public_id=?1').bind(publicId).first(),
+publicProfile:(env,publicId)=>env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles p WHERE public_id=?1').bind(publicId).first(),
 avatar:(env,publicId)=>env.DB.prepare('SELECT avatar FROM profiles WHERE public_id=?1 AND avatar IS NOT NULL').bind(publicId).first(),
 cover:(env,publicId)=>env.DB.prepare('SELECT c.image FROM covers c JOIN profiles p ON p.user_id=c.user_id WHERE p.public_id=?1').bind(publicId).first(),
 coverTime:(env,publicId)=>env.DB.prepare('SELECT c.updated_at FROM covers c JOIN profiles p ON p.user_id=c.user_id WHERE p.public_id=?1').bind(publicId).first(),
@@ -131,10 +153,11 @@ deletePost:(env,userId,id)=>env.DB.prepare('DELETE FROM posts WHERE id=?1 AND us
 like:(env,userId,id)=>env.DB.prepare('INSERT INTO likes (post_id,user_id,created_at) VALUES (?1,?2,?3) ON CONFLICT (post_id,user_id) DO NOTHING').bind(id,userId,Date.now()).run(),
 unlike:(env,userId,id)=>env.DB.prepare('DELETE FROM likes WHERE post_id=?1 AND user_id=?2').bind(id,userId).run(),
 likeCount:async(env,id)=>(await env.DB.prepare('SELECT COUNT(*) AS n FROM likes WHERE post_id=?1').bind(id).first()).n,
-comments:async(env,id)=>(await env.DB.prepare('SELECT c.text,c.created_at,a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp FROM comments c LEFT JOIN profiles a ON a.user_id=c.user_id WHERE c.post_id=?1 ORDER BY c.id DESC LIMIT ?2').bind(id,COMMENTS_SHOWN).all()).results,
+comments:async(env,id)=>(await env.DB.prepare('SELECT c.text,c.created_at,a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,a.rank,'+verifiedOf('a')+' FROM comments c LEFT JOIN profiles a ON a.user_id=c.user_id WHERE c.post_id=?1 ORDER BY c.id DESC LIMIT ?2').bind(id,COMMENTS_SHOWN).all()).results,
 addComment:(env,userId,id,text)=>env.DB.prepare('INSERT INTO comments (post_id,user_id,text,created_at) VALUES (?1,?2,?3,?4)').bind(id,userId,text,Date.now()).run(),
-// بلاغ واحد لكل مستخدم على المنشور، والبلاغ الجديد يحدّث السبب
-report:(env,userId,id,reason)=>env.DB.prepare('INSERT INTO reports (post_id,user_id,reason,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT (post_id,user_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at').bind(id,userId,reason,Date.now()).run()
+// بلاغ واحد لكل مستخدم على المنشور، والبلاغ الجديد يحدّث السبب ويفتحه من جديد. preview نسخة تبقى بعد حذف المحتوى
+report:(env,userId,id,reason)=>env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
+SELECT 'post',p.id,p.user_id,?3,?2,substr(p.title||' '||p.description,1,?5),?4 FROM posts p WHERE p.id=?1 ${REPORT_AGAIN}`).bind(id,userId,reason,Date.now(),PREVIEW_MAX).run()
 };
 
 // اليوم حسب توقيت بغداد (UTC+3)
@@ -166,8 +189,10 @@ for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i);
 return d===0;
 }
 
-function hmacKey(env){
-return crypto.subtle.importKey('raw',enc.encode(env.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+function hmacKey(env){return signingKey(enc.encode(env.SESSION_SECRET));}
+
+function signingKey(secret){
+return crypto.subtle.importKey('raw',secret,{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 }
 
 function cookie(value,maxAge){
@@ -190,7 +215,107 @@ if(!await crypto.subtle.verify('HMAC',await hmacKey(env),unb64(m[2]),enc.encode(
 data=JSON.parse(new TextDecoder().decode(unb64(m[1])));
 }catch(e){return null;}
 if(!(data.exp>Date.now()))return null;
-return db.userById(env,data.id);
+const user=await db.userById(env,data.id);
+// كل مسار يحتاج دخولاً يمر من هنا، فالمحظور يتوقف في كل التطبيق. الرد يلتقطه fetch في آخر الملف
+if(user&&user.banned)throw bannedFail(user.ban_reason);
+return user;
+}
+
+function bannedFail(reason){
+return reason?fail(403,'accountBanned',{reason},'BANNED'):fail(403,'accountBannedPlain',{},'BANNED');
+}
+
+/* ---------- الإعدادات والحماية التلقائية ----------
+الجداول settings وrate_limits وalerts: التفاصيل في migrations/0010_admin.sql */
+
+// خلل الإعدادات لا يوقف التطبيق، بل يرجع للقيم الافتراضية
+async function loadSettings(env){
+const saved={};
+try{
+for(const r of (await env.DB.prepare("SELECT key,value FROM settings WHERE key IN ('rules','plans')").all()).results)saved[r.key]=JSON.parse(r.value);
+}catch(e){console.error(e);}
+return {rules:{...DEFAULT_RULES,...saved.rules},plans:{...DEFAULT_PLANS,...saved.plans}};
+}
+
+function dailyLimit(plans,user){
+return (Object.hasOwn(plans,user.plan||'')?plans[user.plan]:plans.free).daily+(user.bonus||0);
+}
+
+// عنوان الزائر من Cloudflare. في IPv6 نستخدم أول 64 بت لأن المشترك الواحد يملكها كلها
+function clientIp(request){
+const ip=(request.headers.get('cf-connecting-ip')||'unknown').toLowerCase();
+if(!ip.includes(':'))return ip;
+const [head,tail]=ip.split('::');
+const groups=head?head.split(':'):[];
+if(tail!==undefined){
+const end=tail?tail.split(':'):[];
+while(groups.length+end.length<8)groups.push('0');
+groups.push(...end);
+}
+return groups.slice(0,4).map(g=>g.replace(/^0+(?=.)/,'')).join(':')+'::/64';
+}
+
+const limitsDb={
+// يحجز محاولة بعملية واحدة ويرجع العدد، أو null إذا وصل الحد. كل محاولة محجوزة تجدد المدة
+take:async(env,bucket,duration,limit=Number.MAX_SAFE_INTEGER)=>{
+const now=Date.now();
+const r=await env.DB.prepare(`INSERT INTO rate_limits (bucket,count,expires_at) VALUES (?1,1,?2) ON CONFLICT (bucket) DO UPDATE SET
+count=CASE WHEN expires_at<=?3 THEN 1 ELSE count+1 END,expires_at=excluded.expires_at WHERE expires_at<=?3 OR count<?4 RETURNING count`).bind(bucket,now+duration,now,limit).first();
+return r?r.count:null;
+},
+count:async(env,bucket)=>{
+const r=await env.DB.prepare('SELECT count FROM rate_limits WHERE bucket=?1 AND expires_at>?2').bind(bucket,Date.now()).first();
+return r?r.count:0;
+},
+// رسالة مختلفة تبدأ العد من جديد
+clearOthers:(env,prefix,bucket)=>env.DB.prepare('DELETE FROM rate_limits WHERE bucket>?1 AND bucket<?2 AND bucket<>?3').bind(prefix+':',prefix+';',bucket).run()
+};
+
+async function purgeLimits(env){
+try{await env.DB.prepare('DELETE FROM rate_limits WHERE expires_at<=?1').bind(Date.now()).run();}catch(e){console.error(e);}
+}
+
+// نفس السبب لنفس المستخدم يزيد عدد التنبيه المفتوح بدل تنبيه جديد. userId قد يكون null
+async function addAlert(env,userId,severity,reason){
+const old=await env.DB.prepare("UPDATE alerts SET count=count+1 WHERE id=(SELECT id FROM alerts WHERE status='open' AND user_id IS ?1 AND reason=?2 LIMIT 1) RETURNING id").bind(userId,reason).first();
+if(!old)await env.DB.prepare('INSERT INTO alerts (user_id,reason,severity,created_at) VALUES (?1,?2,?3,?4)').bind(userId,reason,severity,Date.now()).run();
+}
+
+function adminLog(env,action,target,details=''){
+return env.DB.prepare('INSERT INTO admin_log (action,target,details,created_at) VALUES (?1,?2,?3,?4)').bind(action,String(target),String(details).slice(0,2000),Date.now());
+}
+
+const banUser=(env,id,reason)=>env.DB.prepare('UPDATE users SET banned=1,ban_reason=?2 WHERE id=?1').bind(id,reason||null);
+
+// كلمات مفصولة بفراغ واحد، بلا تشكيل ومع توحيد الحروف المتشابهة
+function foldWords(text){
+return ' '+text.normalize('NFKC').toLowerCase().replace(/[\p{M}\u0640]/gu,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[^\p{L}\p{N}]+/gu,' ').trim()+' ';
+}
+
+// يفحص النص حسب القواعد ويسجل التنبيهات. لا يمنع شيئاً إلا إذا كان auto_ban مفعّلاً: عندها يحظر ويرمي رد الحظر
+// isMessage: الرسائل تُفحص أيضاً للسرعة والتكرار
+async function protect(env,rules,userId,text,isMessage){
+const found=[];
+try{
+const folded=foldWords(text);
+const word=rules.banned_words.find(w=>folded.includes(foldWords(w)));
+if(word)found.push(['high','كلمة ممنوعة: '+word]);
+if(isMessage&&rules.messages_per_minute){
+const n=await limitsDb.take(env,'rate:'+userId+':'+Math.floor(Date.now()/MINUTE),2*MINUTE);
+if(n>rules.messages_per_minute)found.push(['medium','رسائل كثيرة في دقيقة واحدة']);
+}
+if(isMessage&&rules.repeat_message){
+const prefix='same:'+userId;
+const bucket=prefix+':'+b64(await crypto.subtle.digest('SHA-256',enc.encode(text))).slice(0,22);
+await limitsDb.clearOthers(env,prefix,bucket);
+if(await limitsDb.take(env,bucket,10*MINUTE)>=rules.repeat_message)found.push(['medium','تكرار نفس الرسالة']);
+}
+for(const [severity,reason] of found)await addAlert(env,userId,severity,reason);
+}catch(e){console.error(e);} // خلل الحماية لا يمنع الرسالة
+if(!found.length||!rules.auto_ban)return;
+const reason='حظر تلقائي: '+found[0][1];
+await env.DB.batch([banUser(env,userId,reason),adminLog(env,'auto_ban',userId,reason)]);
+throw bannedFail(reason);
 }
 
 /* ---------- الحسابات ---------- */
@@ -206,12 +331,13 @@ return {username:d.username.normalize('NFKC').trim().toLowerCase(),password:d.pa
 }
 
 async function account(env,user,headers){
+const limit=dailyLimit((await loadSettings(env)).plans,user);
 const used=await db.usedOn(env,user.id,today());
 let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,FREE_DAILY_LIMIT-used),limit:FREE_DAILY_LIMIT,profile},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile},200,headers);
 }
 
 async function register(request,env){
@@ -219,17 +345,37 @@ const c=await readCredentials(request);
 if(!c)return fail(400,'badData');
 if(!/^[\p{L}\p{N}_.-]{3,20}$/u.test(c.username))return fail(400,'username');
 if(c.password.length<8||c.password.length>128)return fail(400,'password');
+const {rules}=await loadSettings(env);
+const bucket='signup:'+clientIp(request)+':'+today();
+const crowd='حسابات جديدة كثيرة من نفس الشبكة';
+if(rules.auto_ban&&rules.accounts_per_ip&&await limitsDb.count(env,bucket)>=rules.accounts_per_ip){
+await addAlert(env,null,'medium',crowd);
+return fail(429,'signupLimit',{},'SIGNUP_LIMIT');
+}
 const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
 const user=await db.createUser(env,c.username,await hashPassword(c.password,salt),salt);
 if(!user)return fail(409,'usernameTaken');
+if(rules.accounts_per_ip)try{
+if(await limitsDb.take(env,bucket,24*60*MINUTE)>rules.accounts_per_ip)await addAlert(env,user.id,'medium',crowd);
+}catch(e){console.error(e);}
 return account(env,user,await sessionCookie(env,user.id));
 }
 
 async function login(request,env){
 const c=await readCredentials(request);
 if(!c)return fail(400,'badData');
+const {rules}=await loadSettings(env);
+const bucket='login:'+clientIp(request);
+if(rules.auto_ban&&rules.login_fails&&await limitsDb.count(env,bucket)>=rules.login_fails)return fail(429,'loginBlocked',{},'LOGIN_BLOCKED');
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
-if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'login');
+if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash)){
+// صاحب الحساب لا يُحظر أبداً بسبب محاولات غيره، بل تتوقف الشبكة مؤقتاً إذا كان auto_ban مفعّلاً
+if(rules.login_fails)try{
+if(await limitsDb.take(env,bucket,15*MINUTE)>=rules.login_fails)await addAlert(env,user?user.id:null,'high','محاولات دخول خاطئة كثيرة');
+}catch(e){console.error(e);}
+return fail(401,'login');
+}
+if(user.banned)return bannedFail(user.ban_reason);
 return account(env,user,await sessionCookie(env,user.id));
 }
 
@@ -249,7 +395,8 @@ display_name:p.display_name,
 bio:p.bio,
 avatar:avatarUrl(p),
 level:levelFor(p.xp),
-rank:p.rank
+rank:p.rank,
+verified:!!p.verified
 };
 }
 
@@ -427,7 +574,7 @@ return d&&typeof d==='object'?d:null;
 }
 
 function authorView(r){
-return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r),level:levelFor(r.xp||0)};
+return {public_id:r.public_id,display_name:r.display_name,avatar:avatarUrl(r),level:levelFor(r.xp||0),rank:r.rank||DEFAULT_RANK,verified:!!r.verified};
 }
 
 function postView(r){
@@ -504,6 +651,7 @@ if(enc.encode(content).length>POST_MAX)return fail(413,'workTooBig');
 if(!validWork(d.type,content))return fail(415,'workType');
 let remix=null;
 if(typeof d.remix_of==='string'&&await db.canSee(env,user.id,d.remix_of))remix=d.remix_of;
+await protect(env,(await loadSettings(env)).rules,user.id,title+'\n'+description,false);
 // العدّاد بنفس جدول usage وبمفتاح منفصل عن الرسائل، حتى لا يفيد حذف المنشور بتجاوز الحد
 const day='posts:'+today();
 if(!await db.takeMessage(env,user.id,day,POSTS_PER_DAY))return fail(429,'postLimit',{limit:POSTS_PER_DAY},'POST_LIMIT');
@@ -548,6 +696,7 @@ const d=await readJson(request,10000);
 if(!d||typeof d.text!=='string')return fail(400,'badData');
 const text=plainText(d.text).replace(/\n{3,}/g,'\n\n');
 if(!text||[...text].length>500)return fail(400,'comment');
+await protect(env,(await loadSettings(env)).rules,user.id,text,false);
 await db.addComment(env,user.id,id,text);
 return json({comment_list:await commentsView(env,id)},201);
 });
@@ -867,7 +1016,7 @@ list('f.addressee_id',"f.status='pending' AND f.requester_id=?1",'f.created_at D
 return r.map(x=>x.results);
 },
 incoming:async(env,me)=>(await env.DB.prepare("SELECT COUNT(*) AS n FROM friendships WHERE addressee_id=?1 AND status='pending'").bind(me).first()).n,
-search:async(env,me,text)=>(await env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles WHERE user_id<>?1 AND (public_id=lower(?2) OR instr('+foldSql('display_name')+','+foldSql('?2')+')>0) ORDER BY public_id=lower(?2) DESC,length(display_name),display_name LIMIT 20').bind(me,text).all()).results
+search:async(env,me,text)=>(await env.DB.prepare('SELECT '+PROFILE_COLUMNS+' FROM profiles p WHERE user_id<>?1 AND (public_id=lower(?2) OR instr('+foldSql('display_name')+','+foldSql('?2')+')>0) ORDER BY public_id=lower(?2) DESC,length(display_name),display_name LIMIT 20').bind(me,text).all()).results
 };
 
 // نفس معلومات الصفحة العامة مع المعرّف العام، بدون اسم المستخدم ولا رقمه
@@ -1003,6 +1152,7 @@ const d=await readJson(request,10000);
 if(!d||typeof d.text!=='string')return fail(400,'badData');
 const text=cleanText(d.text).replace(/\n{4,}/g,'\n\n\n').trim();
 if(!text||[...text].length>MESSAGE_MAX)return fail(400,'message',{max:MESSAGE_MAX});
+await protect(env,(await loadSettings(env)).rules,me,text,true);
 const day='messages:'+today();
 if(!await db.takeMessage(env,me,day,MESSAGES_PER_DAY))return fail(429,'messageLimit',{limit:MESSAGES_PER_DAY},'MESSAGE_LIMIT');
 try{
@@ -1015,7 +1165,7 @@ return json({ok:true},201);
 });
 
 /* ---------- السيرفرات والقنوات ----------
-الجداول servers وserver_members وchannels وchannel_messages وserver_bans وinvites وserver_reports: التفاصيل في migrations/0007_servers.sql
+الجداول servers وserver_members وchannels وchannel_messages وserver_bans وinvites: التفاصيل في migrations/0007_servers.sql
 أقسام القنوات channel_sections: التفاصيل في migrations/0008_channel_sections.sql
 (اسم messages محجوز لرسائل الأصدقاء، لذلك رسائل القنوات في channel_messages)
 كل عملية داخل سيرفر تمر من inServer أو inChannel، وهما يقرآن دور المستخدم من القاعدة في كل طلب */
@@ -1034,7 +1184,7 @@ const JOINED='(SELECT COUNT(*) FROM server_members WHERE user_id=?1)';
 
 const CHANNEL_MESSAGES=`SELECT m.id,m.text,m.created_at,m.user_id=?1 AS mine,m.work_type,m.work_title,m.work_content IS NOT NULL AS has_copy,
 p.id AS post_id,p.visibility AS post_visibility,p.user_id<>m.user_id AS others_work,o.display_name AS maker,
-a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,b.role
+a.public_id,a.display_name,a.avatar IS NOT NULL AS has_avatar,a.avatar_version,a.xp,a.rank,${verifiedOf('a')},b.role
 FROM channel_messages m JOIN channels c ON c.id=m.channel_id
 LEFT JOIN profiles a ON a.user_id=m.user_id LEFT JOIN server_members b ON b.server_id=c.server_id AND b.user_id=m.user_id
 LEFT JOIN posts p ON p.id=m.post_id LEFT JOIN profiles o ON o.user_id=p.user_id WHERE m.channel_id=?2 AND `;
@@ -1140,9 +1290,9 @@ if(gone)await env.DB.prepare('UPDATE channels SET removals=removals+1 WHERE id=?
 return gone;
 },
 // نسخة من النص تبقى مع البلاغ حتى لو حُذفت الرسالة
-report:(env,me,server,id,message,reason)=>env.DB.prepare(`INSERT INTO server_reports (server_id,message_id,reporter_id,reported_id,reason,message_text,created_at)
-SELECT ?2,m.id,?1,m.user_id,?5,CASE WHEN m.work_type IS NULL THEN m.text ELSE m.work_title END,?6 FROM channel_messages m WHERE m.id=?4 AND m.channel_id=?3 AND m.user_id<>?1
-ON CONFLICT (message_id,reporter_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at RETURNING id`).bind(me,server,id,message,reason,Date.now()).first()
+report:(env,me,id,message,reason)=>env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
+SELECT 'message',m.id,m.user_id,?4,?1,substr(CASE WHEN m.work_type IS NULL THEN m.text ELSE m.work_title END,1,?6),?5 FROM channel_messages m WHERE m.id=?3 AND m.channel_id=?2 AND m.user_id<>?1
+${REPORT_AGAIN} RETURNING id`).bind(me,id,message,reason,Date.now(),PREVIEW_MAX).first()
 };
 
 function randomHex(bytes){
@@ -1426,6 +1576,7 @@ const d=await readJson(request,10000);
 if(!d||typeof d.text!=='string')return fail(400,'badData');
 const text=cleanText(d.text).replace(/\n{4,}/g,'\n\n\n').trim();
 if(!text||[...text].length>MESSAGE_MAX)return fail(400,'message',{max:MESSAGE_MAX});
+await protect(env,(await loadSettings(env)).rules,me,text,true);
 if(!await takeWindow(env,me,'channel',60000,CHANNEL_MESSAGES_PER_MINUTE))return fail(429,'channelLimit',{limit:CHANNEL_MESSAGES_PER_MINUTE},'CHANNEL_LIMIT');
 return await serversDb.send(env,me,id,text)?json({ok:true},201):fail(403,'notMember',{},'NOT_MEMBER');
 });
@@ -1457,13 +1608,13 @@ const gone=message!==null&&await serversDb.removeMessage(env,me,id,message,SERVE
 return gone?json({ok:true},200):fail(404,'noMessage');
 });
 
-const reportChannelMessage=inChannel('member',async(request,env,{me,id,channel})=>{
+const reportChannelMessage=inChannel('member',async(request,env,{me,id})=>{
 const message=numberFrom(request,'message');
 const d=await readJson(request,10000);
 if(message===null||!d||typeof d.reason!=='string')return fail(400,'badData');
 const reason=oneLine(d.reason),length=[...reason].length;
 if(length<3||length>300)return fail(400,'report');
-return await serversDb.report(env,me,channel.server_id,id,message,reason)?json({ok:true},201):fail(404,'noMessage');
+return await serversDb.report(env,me,id,message,reason)?json({ok:true},201):fail(404,'noMessage');
 });
 
 // دعوات السيرفرات التي تنتظر ردي، لشارة التبويب
@@ -1484,8 +1635,11 @@ const body=await request.text();
 if(body.length>200000)return fail(413,'chatTooBig');
 
 const day=today();
-const usage=await db.takeMessage(env,user.id,day);
-if(!usage)return fail(429,'dailyLimit',{limit:FREE_DAILY_LIMIT},'DAILY_LIMIT',{'x-remaining':'0'});
+const {rules,plans}=await loadSettings(env);
+const limit=dailyLimit(plans,user);
+await protect(env,rules,user.id,lastQuestion(body),true);
+const usage=await db.takeMessage(env,user.id,day,limit);
+if(!usage)return fail(429,'dailyLimit',{limit},'DAILY_LIMIT',{'x-remaining':'0'});
 
 let res;
 try{
@@ -1497,11 +1651,18 @@ res=fail(502,'aiOffline');
 // الرسالة الفاشلة ما تنحسب على المستخدم
 if(!res.ok)await db.returnMessage(env,user.id,day);
 else{
-res.headers.set('x-remaining',String(Math.max(0,FREE_DAILY_LIMIT-usage.count)));
+res.headers.set('x-remaining',String(Math.max(0,limit-usage.count)));
 const level=await awardXp(env,user.id);
 if(level)res.headers.set('x-level',String(level));
 }
 return res;
+}
+
+// آخر ما كتبه المستخدم، بدون ما تضيفه الواجهة: سطر التاريخ والعمل المرفق
+function lastQuestion(body){
+try{
+return JSON.parse(body).contents.at(-1).parts.map(p=>p.text||'').join('\n').replace(/^\[تاريخ اليوم الآن: [^\n]*\]\n/,'').replace(/\n\nالعمل \([^\n]*\):\n````[\s\S]*````$/,'');
+}catch(e){return '';}
 }
 
 async function askGemini(env,body){
@@ -1523,8 +1684,292 @@ const user=await sessionUser(request,env);
 return user?account(env,user):fail(401,'signInFirst');
 }
 
+// الواجهة تؤكد أنها عرضت التحذير. المقارنة بالنص حتى لا يضيع تحذير جديد وصل بين الطلبين
+async function warningSeen(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,20000);
+if(!d||typeof d.text!=='string')return fail(400,'badData');
+await env.DB.prepare('UPDATE users SET pending_warning=NULL WHERE id=?1 AND pending_warning=?2').bind(user.id,d.text).run();
+return json({ok:true},200);
+}
+
+/* ---------- الإدارة ----------
+واجهة برمجية فقط. تطبيق الإدارة ملف خارجي يرسل التوكن برأس Authorization، ولا كوكي هنا أبداً، لذلك CORS مفتوح لهذه المسارات وحدها.
+نصوص الأخطاء هنا بالعربية مباشرة لأن i18n.js يخص التطبيق.
+الجداول: التفاصيل في migrations/0010_admin.sql */
+
+const ADMIN_CORS={
+'access-control-allow-origin':'*',
+'access-control-allow-headers':'Authorization, Content-Type',
+'access-control-allow-methods':'GET, POST, OPTIONS',
+'access-control-max-age':'86400'
+};
+
+function adminFail(status,code,message){return json({error:{code,message}},status);}
+
+const badAdminData=message=>adminFail(400,'BAD_DATA',message);
+const noUser=()=>adminFail(404,'NO_USER','المستخدم غير موجود');
+
+// مفتاح منفصل عن جلسات التطبيق. الاسم وكلمة السر جزء منه، فتغيير أي منهما يلغي كل توكنات الإدارة السابقة
+async function adminKey(env){
+const secret=await crypto.subtle.sign('HMAC',await hmacKey(env),enc.encode(JSON.stringify(['admin',env.ADMIN_USER,env.ADMIN_PASS])));
+return signingKey(secret);
+}
+
+const adminSign=async(key,text)=>b64(await crypto.subtle.sign('HMAC',key,enc.encode(text)));
+
+async function isAdmin(request,env){
+const m=(request.headers.get('authorization')||'').match(/^Bearer ([\w-]+)\.([\w-]+)$/i);
+if(!m)return false;
+try{
+if(!await crypto.subtle.verify('HMAC',await adminKey(env),unb64(m[2]),enc.encode(m[1])))return false;
+const data=JSON.parse(new TextDecoder().decode(unb64(m[1])));
+return data.role==='admin'&&data.exp>Date.now();
+}catch(e){return false;}
+}
+
+async function adminLogin(request,env){
+const d=await readJson(request,2000);
+if(!d||typeof d.username!=='string'||typeof d.password!=='string')return badAdminData('أرسل username و password');
+// المحاولة تُحجز قبل الفحص حتى لا تتجاوز الطلبات المتزامنة الحد
+const bucket='admin:'+clientIp(request);
+if(!await limitsDb.take(env,bucket,ADMIN_LOGIN_BLOCK,ADMIN_LOGIN_FAILS))return adminFail(429,'LOGIN_BLOCKED','محاولات خاطئة كثيرة. حاول بعد 15 دقيقة.');
+const key=await adminKey(env);
+// نقارن البصمات لا النصوص، فالوقت ثابت ولا يكشف الطول ولا أيهما الخطأ
+const [name,realName,pass,realPass]=await Promise.all([d.username,env.ADMIN_USER,d.password,env.ADMIN_PASS].map(x=>adminSign(key,'login:'+x)));
+const nameOk=sameText(name,realName),passOk=sameText(pass,realPass);
+if(!nameOk||!passOk)return adminFail(401,'BAD_LOGIN','الاسم أو كلمة السر غير صحيحة');
+await env.DB.batch([env.DB.prepare('DELETE FROM rate_limits WHERE bucket=?1').bind(bucket),adminLog(env,'login','admin')]);
+const expires=Date.now()+ADMIN_HOURS*3600*1000;
+const payload=b64(enc.encode(JSON.stringify({role:'admin',exp:expires})));
+return json({token:payload+'.'+await adminSign(key,payload),expires_at:expires},200);
+}
+
+async function adminSummary(request,env){
+const day=today();
+const r=await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM users) AS users,
+(SELECT COUNT(DISTINCT user_id) FROM usage WHERE day IN (?1,'posts:'||?1,'messages:'||?1,'stories:'||?1,'works:'||?1,'friends:'||?1,'servers:'||?1)) AS active_today,
+(SELECT COUNT(*) FROM users WHERE banned=1) AS banned,
+(SELECT COUNT(*) FROM users WHERE watch=1) AS watch,
+(SELECT COUNT(*) FROM users WHERE verified=1) AS verified,
+(SELECT COUNT(*) FROM content_reports WHERE status='open') AS reports,
+(SELECT COALESCE(SUM(count),0) FROM usage WHERE day=?1) AS messages_today,
+(SELECT COUNT(*) FROM alerts WHERE status='open') AS alerts`).bind(day).first();
+return json({...r,engine:MODELS[0],key:!!env.GEMINI_API_KEY},200); // key: هل المفتاح مضبوط، وليس قيمته
+}
+
+const USER_FILTERS={
+all:'1',
+banned:'u.banned=1',
+watch:'u.watch=1',
+paid:"COALESCE(u.plan,'free')<>'free'",
+admin:"u.role='admin'",
+verified:'u.verified=1'
+};
+
+async function adminUsers(request,env){
+const q=new URL(request.url).searchParams;
+const filter=q.get('filter')||'all';
+if(!Object.hasOwn(USER_FILTERS,filter))return badAdminData('filter غير معروف');
+const text=(q.get('q')||'').normalize('NFKC').trim().toLowerCase();
+const rows=(await env.DB.prepare(`SELECT u.id,u.username,COALESCE(u.plan,'free') AS plan,u.role,COALESCE(p.rank,?4) AS rank,u.verified,u.banned,u.ban_reason,u.watch,u.warns,u.bonus,
+COALESCE((SELECT g.count FROM usage g WHERE g.user_id=u.id AND g.day=?1),0) AS today,u.created_at
+FROM users u LEFT JOIN profiles p ON p.user_id=u.id
+WHERE (?2='' OR CAST(u.id AS TEXT)=?2 OR instr(lower(u.username),?2)>0 OR instr(lower(p.display_name),?2)>0) AND ${USER_FILTERS[filter]}
+ORDER BY u.id DESC LIMIT ?3`).bind(today(),text,USERS_SHOWN+1,DEFAULT_RANK).all()).results;
+return json({users:rows.slice(0,USERS_SHOWN).map(u=>({...u,verified:!!u.verified,banned:!!u.banned,watch:!!u.watch})),more:rows.length>USERS_SHOWN},200);
+}
+
+async function adminAlerts(request,env){
+return json({alerts:(await env.DB.prepare(`SELECT a.id,a.user_id,u.username,a.reason,a.severity,a.count,a.status,a.created_at FROM alerts a LEFT JOIN users u ON u.id=a.user_id
+WHERE a.status='open' ORDER BY a.id DESC LIMIT 500`).all()).results},200);
+}
+
+async function adminReports(request,env){
+const status=new URL(request.url).searchParams.get('status')||'open';
+if(!['open','done','all'].includes(status))return badAdminData('status غير معروف');
+return json({reports:(await env.DB.prepare(`SELECT r.id,r.type,r.reason,r.status,w.username AS reporter,r.target_user_id,u.username AS target_username,r.preview,r.created_at
+FROM content_reports r LEFT JOIN users w ON w.id=r.reporter_id LEFT JOIN users u ON u.id=r.target_user_id
+WHERE ?1='all' OR r.status=?1 ORDER BY r.created_at DESC,r.id DESC LIMIT 500`).bind(status).all()).results},200);
+}
+
+const numberId=value=>/^[1-9]\d{0,14}$/.test(String(value))?Number(value):null;
+// نص اختياري: غير الموجود يصبح ''، والمخالف يرجع null
+function adminText(value,max){
+if(value===undefined||value===null)return '';
+if(typeof value!=='string')return null;
+const text=plainText(value);
+return [...text].length<=max?text:null;
+}
+
+const addWarning=(env,id,message)=>env.DB.prepare(`UPDATE users SET warns=warns+1,
+pending_warning=CASE WHEN pending_warning IS NULL THEN ?2 ELSE substr(pending_warning||char(10)||char(10)||?2,1,4000) END WHERE id=?1`).bind(id,message);
+
+// عملية على مستخدم واحد: plan يرجع [الأمر، تفاصيل السجل]، أو رد الخطأ. التنفيذ والسجل بعملية واحدة
+function onUser(action,plan){
+return async(request,env,d)=>{
+const id=numberId(d.id);
+if(!id)return badAdminData('id غير صحيح');
+const step=await plan(env,id,d);
+if(step instanceof Response)return step;
+if(!await db.userById(env,id))return noUser();
+await env.DB.batch([step[0],adminLog(env,action,id,step[1])]);
+return json({ok:true},200);
+};
+}
+
+// مفتاح تشغيل وإيقاف. column اسم ثابت من الكود
+const onSwitch=(action,column)=>onUser(action,(env,id,d)=>typeof d.on==='boolean'
+?[env.DB.prepare(`UPDATE users SET ${column}=?2 WHERE id=?1`).bind(id,d.on?1:0),d.on?'on':'off']
+:badAdminData('on يجب أن يكون true أو false'));
+
+const banById=onUser('ban',(env,id,d)=>{
+const reason=adminText(d.reason,300);
+return reason===null?badAdminData('السبب حتى 300 حرف'):[banUser(env,id,reason),reason];
+});
+
+async function banByName(request,env,d){
+if(typeof d.username!=='string')return badAdminData('أرسل username');
+const user=await db.userByName(env,d.username.normalize('NFKC').trim().toLowerCase());
+return user?banById(request,env,{id:user.id,reason:d.reason}):noUser();
+}
+
+function saveSetting(env,key,value){
+const text=JSON.stringify(value);
+return env.DB.batch([
+env.DB.prepare('INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT (key) DO UPDATE SET value=excluded.value').bind(key,text),
+adminLog(env,key,'settings',text)
+]);
+}
+
+// القواعد الناقصة تبقى كما هي، وغير المعروفة تُرفض حتى لا يظن المدير أنها حُفظت
+async function saveRules(request,env,d){
+const unknown=Object.keys(d).filter(k=>!Object.hasOwn(DEFAULT_RULES,k));
+if(unknown.length)return badAdminData('قواعد غير معروفة: '+unknown.join(', ')+'. المتاح: '+Object.keys(DEFAULT_RULES).join(', '));
+const rules={...(await loadSettings(env)).rules,...d};
+if(typeof rules.auto_ban!=='boolean')return badAdminData('auto_ban يجب أن يكون true أو false');
+for(const k of Object.keys(DEFAULT_RULES))if(typeof DEFAULT_RULES[k]==='number'&&!(Number.isSafeInteger(rules[k])&&rules[k]>=0&&rules[k]<=100000))return badAdminData(k+' يجب أن يكون عدداً صحيحاً (0 يوقف القاعدة)');
+const words=rules.banned_words;
+if(!Array.isArray(words)||words.length>500||words.some(w=>typeof w!=='string'||w.length>50))return badAdminData('banned_words قائمة كلمات، حتى 500 كلمة');
+rules.banned_words=[...new Set(words.map(w=>w.trim()))].filter(w=>foldWords(w).trim());
+await saveSetting(env,'rules',rules);
+return json({ok:true,rules},200);
+}
+
+async function savePlans(request,env,d){
+const plans=d.plans;
+if(!plans||typeof plans!=='object'||Array.isArray(plans)||!Object.hasOwn(plans,'free'))return badAdminData('plans يجب أن يكون مثل {"free":{"name":"المجانية","daily":50}} وفيه free');
+for(const [key,p] of Object.entries(plans)){
+if(!/^[a-z0-9_-]{1,30}$/.test(key))return badAdminData('رمز الباقة حروف إنجليزية صغيرة وأرقام فقط: '+key);
+if(!p||!Number.isSafeInteger(p.daily)||p.daily<1||p.daily>1000000)return badAdminData('الباقة '+key+' تحتاج daily (رسائل اليوم) من 1 فأكثر');
+}
+await saveSetting(env,'plans',plans);
+return json({ok:true,plans},200);
+}
+
+// حذف المحتوى المبلَّغ عنه. الإعجابات والتعليقات وقطع صور وفيديو القصص تُحذف معه تلقائياً (ON DELETE CASCADE)
+const DELETE_STORY=['DELETE FROM stories WHERE id=?1'];
+const DELETE_TARGET={
+post:['DELETE FROM posts WHERE id=?1'],
+comment:['DELETE FROM comments WHERE id=?1'],
+// العدّاد removals يخبر الأجهزة المفتوحة أن رسالة حُذفت
+message:['UPDATE channels SET removals=removals+1 WHERE id=(SELECT channel_id FROM channel_messages WHERE id=?1)','DELETE FROM channel_messages WHERE id=?1'],
+story:DELETE_STORY,
+media:DELETE_STORY // الصور والفيديو موجودة داخل القصص فقط
+};
+
+async function reportAction(request,env,d){
+const id=numberId(d.report_id);
+if(!id)return badAdminData('report_id غير صحيح');
+if(!['delete','ban','warn','dismiss'].includes(d.action))return badAdminData('action غير معروف');
+const reason=adminText(d.reason,300),message=adminText(d.message,500);
+if(reason===null||message===null)return badAdminData('السبب حتى 300 حرف والرسالة حتى 500');
+const report=await env.DB.prepare('SELECT type,target_id,target_user_id,reason FROM content_reports WHERE id=?1').bind(id).first();
+if(!report)return adminFail(404,'NO_REPORT','البلاغ غير موجود');
+const steps=[];
+if(d.action==='delete'){
+if(!Object.hasOwn(DELETE_TARGET,report.type))return badAdminData('البلاغ على مستخدم وليس على محتوى. استخدم ban أو warn');
+steps.push(...DELETE_TARGET[report.type].map(sql=>env.DB.prepare(sql).bind(report.target_id)));
+}else if(d.action!=='dismiss'){
+if(!report.target_user_id)return noUser();
+steps.push(d.action==='ban'?banUser(env,report.target_user_id,reason||report.reason):addWarning(env,report.target_user_id,message||reason||'خالف محتواك قواعد التطبيق. تكرار المخالفة قد يؤدي إلى حظر حسابك.'));
+}
+// كل البلاغات المفتوحة على نفس المحتوى تُغلق معاً
+steps.push(env.DB.prepare("UPDATE content_reports SET status='done' WHERE id=?1 OR (type=?2 AND target_id=?3)").bind(id,report.type,report.target_id),
+adminLog(env,'report_'+d.action,'report '+id,JSON.stringify({type:report.type,target_id:report.target_id,user:report.target_user_id,reason,message})));
+await env.DB.batch(steps);
+return json({ok:true},200);
+}
+
+const ADMIN_ROUTES={
+GET:{
+summary:adminSummary,
+users:adminUsers,
+alerts:adminAlerts,
+rules:async(request,env)=>json((await loadSettings(env)).rules,200),
+plans:async(request,env)=>json({plans:(await loadSettings(env)).plans},200),
+reports:adminReports
+},
+POST:{
+ban:banById,
+ban_name:banByName,
+unban:onUser('unban',(env,id)=>[env.DB.prepare('UPDATE users SET banned=0,ban_reason=NULL WHERE id=?1').bind(id)]),
+warn:onUser('warn',(env,id,d)=>{
+const message=adminText(d.message,500);
+return message?[addWarning(env,id,message),message]:badAdminData('اكتب نص التحذير، حتى 500 حرف');
+}),
+watch:onSwitch('watch','watch'),
+verify:onSwitch('verify','verified'),
+plan:onUser('plan',async(env,id,d)=>typeof d.plan==='string'&&Object.hasOwn((await loadSettings(env)).plans,d.plan)
+?[env.DB.prepare('UPDATE users SET plan=?2 WHERE id=?1').bind(id,d.plan),d.plan]
+:badAdminData('الباقة غير موجودة. أضفها أولاً من plans')),
+bonus:onUser('bonus',(env,id,d)=>Number.isSafeInteger(d.count)&&d.count>=0&&d.count<=1000000
+?[env.DB.prepare('UPDATE users SET bonus=?2 WHERE id=?1').bind(id,d.count),d.count]
+:badAdminData('count عدد صحيح من 0 فأكثر')),
+rank:onUser('rank',(env,id,d)=>{
+const rank=typeof d.rank==='string'?oneLine(d.rank):'';
+return rank&&[...rank].length<=30
+?[env.DB.prepare('INSERT INTO profiles (user_id,rank) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET rank=excluded.rank').bind(id,rank),rank]
+:badAdminData('الرتبة من 1 إلى 30 حرفاً');
+}),
+dismiss:async(request,env,d)=>{
+const id=numberId(d.alert_id);
+if(!id||!await env.DB.prepare("UPDATE alerts SET status='dismissed' WHERE id=?1 RETURNING id").bind(id).first())return adminFail(404,'NO_ALERT','التنبيه غير موجود');
+await adminLog(env,'dismiss','alert '+id).run();
+return json({ok:true},200);
+},
+rules:saveRules,
+plans:savePlans,
+report_action:reportAction
+}
+};
+
+async function adminFetch(request,env,url){
+const res=request.method==='OPTIONS'?new Response(null,{status:204}):await adminAnswer(request,env,url.pathname.slice('/api/admin/'.length));
+for(const [name,value] of Object.entries(ADMIN_CORS))res.headers.set(name,value);
+return res;
+}
+
+async function adminAnswer(request,env,name){
+if(!env.DB||!env.SESSION_SECRET||!env.ADMIN_USER||!env.ADMIN_PASS)return adminFail(503,'ADMIN_OFF','الإدارة غير مفعّلة على السيرفر');
+try{
+if(name==='login'&&request.method==='POST')return await adminLogin(request,env);
+if(!await isAdmin(request,env))return adminFail(401,'UNAUTHORIZED','سجّل دخول الإدارة أولاً');
+const routes=Object.hasOwn(ADMIN_ROUTES,request.method)?ADMIN_ROUTES[request.method]:{};
+if(!Object.hasOwn(routes,name))return adminFail(404,'NO_ROUTE','المسار غير موجود');
+if(request.method==='GET')return await routes[name](request,env);
+const d=await readJson(request,100000);
+return d&&!Array.isArray(d)?await routes[name](request,env,d):badAdminData('البيانات غير صحيحة');
+}catch(e){
+console.error(e);
+return adminFail(500,'SERVER','حدث خلل في السيرفر');
+}
+}
+
 const ROUTES={
 '/api/me':{GET:me},
+'/api/warning':{POST:warningSeen},
 '/api/register':{POST:register},
 '/api/login':{POST:login},
 '/api/logout':{POST:()=>json({ok:true},200,cookie('',0))},
@@ -1577,6 +2022,7 @@ const ROUTES={
 export default {
 async fetch(request,env,ctx){
 const url=new URL(request.url);
+if(url.pathname.startsWith('/api/admin/'))return adminFetch(request,env,url);
 if(!Object.hasOwn(ROUTES,url.pathname))return env.ASSETS.fetch(request);
 const route=ROUTES[url.pathname];
 if(!Object.hasOwn(route,request.method))return fail(405,'method');
@@ -1584,10 +2030,11 @@ if(request.method!=='GET'&&request.headers.get('origin')!==url.origin)return fai
 const missing=['DB','SESSION_SECRET'].filter(name=>!env[name]);
 if(missing.length)return fail(500,'serverSetup',{names:missing.join(', ')});
 // أي طلب للسيرفر يحذف القصص المنتهية، مرة بالدقيقة على الأكثر وبدون تأخير الرد
-if(Date.now()-lastPurge>60000)ctx.waitUntil(purgeStories(env));
+if(Date.now()-lastPurge>60000)ctx.waitUntil(Promise.all([purgeStories(env),purgeLimits(env)]));
 try{
 return await route[request.method](request,env);
 }catch(e){
+if(e instanceof Response)return e; // رد الحظر من sessionUser أو protect
 console.error(e);
 return fail(500,'server');
 }
