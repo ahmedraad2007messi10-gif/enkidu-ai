@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- أيقونة مؤقتة: حرف E أبيض. استبدل هذا الملف لتغيير الأيقونة (الخلفية في values/ic_launcher_background.xml) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,35h27v8h-18v7h16v8h-16v7h18v8h-27z"/>
+</vector>
