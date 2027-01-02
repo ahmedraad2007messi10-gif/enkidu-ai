@@ -3,3 +3,10 @@ wrangler.jsonc
 .assetsignore
 .git
 migrations
+android
+node_modules
+.github
+.gitignore
+package.json
+package-lock.json
+capacitor.config.json

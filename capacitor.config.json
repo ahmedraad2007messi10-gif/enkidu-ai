@@ -1,0 +1,17 @@
+{
+  "appId": "com.enkidu.app",
+  "appName": "Enkidu AI",
+  "webDir": "android/web",
+  "backgroundColor": "#000000",
+  "server": {
+    "url": "https://enkidu-ai.enkiduchat.workers.dev"
+  },
+  "android": {
+    "path": "android"
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK"
+    }
+  }
+}
