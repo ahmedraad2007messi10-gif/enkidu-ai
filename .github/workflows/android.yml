@@ -31,7 +31,19 @@ jobs:
       - run: npx cap sync android
       - name: Build debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon -PversionCode=${{ github.run_number }}
+        env:
+          # كلمة سر المفتاح ثم : ثم ملفه بصيغة base64
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+        run: |
+          KEY=$(printf %s "$ANDROID_KEY" | tr -d '[:space:]')
+          if [ -n "$KEY" ]; then
+            export KEY_PASS="${KEY%%:*}" KEY_FILE="$RUNNER_TEMP/enkidu.p12"
+            echo "::add-mask::$KEY_PASS"
+            printf %s "${KEY#*:}" | base64 -d > "$KEY_FILE"
+          else
+            echo "::warning::السر ANDROID_KEY غير موجود، فلن تُثبَّت هذه النسخة فوق نسخة أخرى"
+          fi
+          ./gradlew assembleDebug --no-daemon -PversionCode=${{ github.run_number }}
       - run: mv android/app/build/outputs/apk/debug/app-debug.apk enkidu-ai.apk
       # archive: false يرفع ملف APK نفسه بلا ضغط zip، فيُثبَّت من الجوال مباشرة
       - uses: actions/upload-artifact@v7

@@ -22,6 +22,15 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // توقيع ثابت من أسرار GitHub، حتى تُثبَّت النسخة الجديدة فوق القديمة. بدونه يوقّع كل جهاز بناء بمفتاح مختلف
+    if (System.getenv('KEY_FILE')) {
+        signingConfigs.debug {
+            storeFile file(System.getenv('KEY_FILE'))
+            storePassword System.getenv('KEY_PASS')
+            keyAlias 'enkidu'
+            keyPassword System.getenv('KEY_PASS')
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true
@@ -35,6 +44,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.work:work-runtime:$rootProject.ext.androidxWorkVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
