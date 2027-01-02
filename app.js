@@ -152,7 +152,29 @@ setInvites(account.invites);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 if(account.warning)showWarning(account.warning);
+drawNotice(account.has_code);
 }
+
+/* تنبيه لمن ليس عنده رمز استرجاع. "لاحقاً" يخفيه 3 أيام على هذا الجهاز */
+
+const NOTICE_REST=3*24*3600*1000;
+let openRecovery=false; // الإعدادات تفتح على قسم الرمز مباشرة
+
+function noticeKey(){return 'enkidu-notice:'+(profile?profile.public_id:user);}
+
+function drawNotice(has){
+$('codeNotice').hidden=has!==false||Date.now()-Number(localStorage.getItem(noticeKey()))<NOTICE_REST;
+}
+
+$('noticeLater').onclick=()=>{
+$('codeNotice').hidden=true;
+try{localStorage.setItem(noticeKey(),Date.now());}catch(e){}
+};
+
+$('noticeCreate').onclick=()=>{
+openRecovery=true;
+location.hash='#settings';
+};
 
 // تحذير الإدارة يظهر مرة واحدة، ثم نخبر السيرفر حتى يمسحه
 function showWarning(text){
@@ -362,7 +384,10 @@ return [await profileApi('/api/account/password',sendJson({password:$('oldPass')
 
 securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:$('recoveryPass').value})),t('recovery.created')]);
 
-function drawCodeState(has){$('recoveryState').textContent=t(has?'recovery.has':'recovery.none');}
+function drawCodeState(has){
+$('recoveryState').textContent=has===null?'':t(has?'recovery.has':'recovery.none');
+drawNotice(has);
+}
 
 async function loadSecurity(ticket){
 for(const form of [$('passwordForm'),$('recoveryForm')]){
@@ -652,6 +677,12 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
+if(openRecovery){
+openRecovery=false;
+$('accounts').hidden=false;
+$('accounts').open=$('recoveryBox').open=true;
+$('recoveryPass').focus();
+}
 loadAccounts(ticket);
 loadSecurity(ticket);
 }
