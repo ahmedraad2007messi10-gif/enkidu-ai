@@ -1,8 +1,13 @@
 package com.enkidu.app;
 
+import android.app.DownloadManager;
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
@@ -31,6 +36,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NoticesPlugin.class);
         if (savedInstanceState == null) keepLink(getIntent());
         super.onCreate(savedInstanceState);
+        if (bridge != null) bridge.getWebView().setDownloadListener((url, agent, disposition, mime, size) -> download(url, disposition, mime));
 
         // زر الرجوع: يرجع صفحة داخل الموقع، وإذا لم توجد صفحة سابقة يخرج من التطبيق
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -44,6 +50,23 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    // ملفات الرسائل: WebView لا يحمّل وحده. الجلسة تُرسل لموقعنا فقط
+    private void download(String url, String disposition, String mime) {
+        Uri file = Uri.parse(url);
+        Uri site = Uri.parse(bridge.getServerUrl());
+        if (!"https".equals(file.getScheme()) || !site.getAuthority().equals(file.getAuthority()) || !"/api/media".equals(file.getPath())) return;
+        String name = URLUtil.guessFileName(url, disposition, mime);
+        DownloadManager.Request request = new DownloadManager.Request(file)
+            .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url))
+            .setMimeType(mime)
+            .setTitle(name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        // قبل أندرويد 10 يحتاج مجلد التنزيلات العام صلاحية، فنحفظ في مجلد التطبيق
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+        else request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name);
+        getSystemService(DownloadManager.class).enqueue(request);
     }
 
     @Override

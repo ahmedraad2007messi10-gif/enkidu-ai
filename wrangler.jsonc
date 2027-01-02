@@ -12,5 +12,11 @@
 "database_name": "enkidu-db",
 "database_id": "11f8db38-378f-4154-9ed9-cc3474a74184"
 }
+],
+"r2_buckets": [
+{
+"binding": "MEDIA",
+"bucket_name": "enkidu-media"
+}
 ]
 }

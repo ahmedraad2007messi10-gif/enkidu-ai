@@ -805,11 +805,14 @@ r=await fetch(url,options);
 }catch(e){
 throw fault('error.offline');
 }
-const d=await r.json().catch(()=>({}));
-if(r.status===401)askLogin(t(user?'auth.expired':'error.signInFirst'));
-const banned=banMessage(d,r.status);
+return readReply(await r.json().catch(()=>({})),r.status);
+}
+
+function readReply(d,status){
+if(status===401)askLogin(t(user?'auth.expired':'error.signInFirst'));
+const banned=banMessage(d,status);
 if(banned)askLogin(banned);
-if(!r.ok)throw serverFault(d,r.status);
+if(status<200||status>299)throw serverFault(d,status);
 return d;
 }
 
@@ -1337,6 +1340,7 @@ let dm=null; // المحادثة المفتوحة
 
 function clearDm(){
 if(dm)clearTimeout(dm.timer);
+leaveTalk(dm);
 dm=null;
 $('dmList').replaceChildren();
 $('dmWho').replaceChildren();
@@ -1347,7 +1351,7 @@ $('dmForm').hidden=true;
 
 async function openDm(id,ticket){
 clearDm();
-const talk=dm={id,ticket,list:[],more:false,seen:0,active:Date.now(),timer:0,loading:null};
+const talk=dm={id,ticket,list:[],more:false,seen:0,removals:0,active:Date.now(),timer:0,loading:null,works:new Map(),lines:new Map(),workUrl:'/api/messages/work'};
 $('dmMsg').textContent=t('common.loading');
 try{
 const [p,d]=await Promise.all([profileApi('/api/public-profile?id='+id),profileApi('/api/messages?id='+id)]);
@@ -1355,7 +1359,7 @@ if(!dmOpen(talk))return;
 p.public_id=id;
 $('dmWho').replaceChildren(...personLink(p).childNodes);
 $('dmWho').href='#u/'+id;
-Object.assign(talk,{list:d.messages,more:d.more,seen:d.seen});
+Object.assign(talk,{list:d.messages,more:d.more,seen:d.seen,removals:d.removals});
 $('dmMsg').textContent='';
 $('dmForm').hidden=false;
 drawDm(true);
@@ -1385,14 +1389,42 @@ const d=new Date(m.created_at);
 const thisDay=d.toLocaleDateString(i18n.locale,{weekday:'long',day:'numeric',month:'long'});
 if(thisDay!==day){day=thisDay;parts.push(el('div','day',day));}
 const next=dm.list[i+1];
-const b=el('div','dmline '+(m.mine?'mine':'theirs')+(next&&next.mine===m.mine?'':' last'));
-const text=el('p','',m.text);
-text.dir='auto';
-b.append(text,el('small','',d.toLocaleTimeString(i18n.locale,{hour:'numeric',minute:'2-digit'})+(m.mine&&!dm.list.slice(i+1).some(x=>x.mine)&&m.id<=dm.seen?' · '+t('dm.seen'):'')));
+const b=dmLine(dm,m);
+b.className='dmline '+(m.mine?'mine':'theirs')+(m.media||m.work?' rich':'')+(next&&next.mine===m.mine?'':' last');
+b.querySelector('.time').textContent=d.toLocaleTimeString(i18n.locale,{hour:'numeric',minute:'2-digit'})+(m.mine&&!dm.list.slice(i+1).some(x=>x.mine)&&m.id<=dm.seen?' · '+t('dm.seen'):'');
 parts.push(b);
 });
-box.replaceChildren(...parts);
+placeNodes(box,parts);
 page.scrollTop=bottom||nearEnd?page.scrollHeight:page.scrollHeight-fromEnd;
+}
+
+// عنصر الرسالة يُبنى مرة واحدة، فلا يتوقف فيديو ولا تُحمّل صورة من جديد عند وصول رسالة
+function dmLine(talk,m){
+if(!talk.lines.has(m.id)){
+const b=el('div');
+if(m.media)b.append(mediaCard(m.media));
+else if(m.work)b.append(workCard(talk,m));
+else b.append(autoText('p','',m.text));
+b.append(el('small','time'),iconButton('more',t('channel.more'),()=>openDmMenu(talk,m)));
+talk.lines.set(m.id,b);
+}
+return talk.lines.get(m.id);
+}
+
+// مثل replaceChildren لكن لا يحرّك العناصر الباقية، لأن تحريك الفيديو يوقفه
+function placeNodes(box,nodes){
+const keep=new Set(nodes);
+[...box.childNodes].forEach(n=>{if(!keep.has(n))n.remove();});
+nodes.forEach((n,i)=>{if(box.childNodes[i]!==n)box.insertBefore(n,box.childNodes[i]||null);});
+}
+
+function openDmMenu(talk,m){
+const url=path=>path+'?id='+talk.id+'&message='+m.id;
+openPicker(t('channel.more'),m.mine
+?pickerRow(t('channel.deleteMessage'),icon('trash'),()=>{
+if(confirm(t('channel.confirmMessage')))pickerDo(()=>profileApi(url('/api/message'),{method:'DELETE'}),()=>{if(dmOpen(talk))fetchDm(talk).catch(()=>{});});
+},'danger')
+:pickerRow(t('channel.report'),icon('flag'),()=>openReport(url('/api/message/report'),t('channel.reportWhy'),()=>toast(t('posts.reported')))));
 }
 
 async function olderDm(button){
@@ -1419,6 +1451,13 @@ if(!talk.loading)talk.loading=(async()=>{
 const last=talk.list.length?talk.list[talk.list.length-1].id:0;
 const d=await profileApi('/api/messages?id='+talk.id+'&after='+last);
 if(!dmOpen(talk))return;
+if(d.removals!==talk.removals){ // حُذفت رسالة: نجلب آخر الرسائل من جديد
+const now=await profileApi('/api/messages?id='+talk.id);
+if(!dmOpen(talk))return;
+Object.assign(talk,{list:now.messages,more:now.more,seen:now.seen,removals:now.removals});
+drawDm();
+return;
+}
 if(d.messages.length||d.seen!==talk.seen){
 if(d.messages.length)talk.active=Date.now();
 talk.list.push(...d.messages);
@@ -1450,7 +1489,7 @@ if(dmOpen(talk))pollDm(talk);
 
 $('dmForm').addEventListener('submit',async e=>{
 e.preventDefault();
-const talk=dm,btn=e.target.querySelector('button');
+const talk=dm,btn=e.target.querySelector('.sendbtn');
 const text=$('dmText').value.trim();
 if(!talk||!text||btn.disabled)return;
 btn.disabled=true;
@@ -3380,6 +3419,7 @@ let channel=null;
 
 function clearChannel(){
 if(channel)clearTimeout(channel.timer);
+leaveTalk(channel);
 channel=null;
 $('channelList').replaceChildren();
 $('channelName').replaceChildren();
@@ -3392,7 +3432,7 @@ function channelOpen(talk){return channel===talk&&talk.ticket===profileRequest;}
 
 async function openChannel(id,ticket){
 lastChannel=id;
-const talk=channel={id,ticket,last:null,lastId:0,firstId:0,removals:0,role:'',server:'',timer:0,loading:null,works:new Map()};
+const talk=channel={id,ticket,last:null,lastId:0,firstId:0,removals:0,role:'',server:'',timer:0,loading:null,works:new Map(),workUrl:'/api/channel/work'};
 $('channelBack').href='#servers';
 $('channelMsg').textContent=t('common.loading');
 try{
@@ -3471,6 +3511,7 @@ by.append(el('small','',when(m.created_at)));
 box.append(pic,by);
 }
 if(m.text)box.append(autoText('p','text',m.text));
+if(m.media)box.append(mediaCard(m.media));
 if(m.work)box.append(workCard(talk,m));
 box.append(iconButton('more',t('channel.more'),()=>openMessageMenu(talk,m)));
 return box;
@@ -3491,7 +3532,7 @@ return card;
 }
 const load=()=>{
 if(!talk.works.has(m.id)){
-const x=profileApi('/api/channel/work?id='+talk.id+'&message='+m.id).then(d=>({...d,framed:true}));
+const x=profileApi(talk.workUrl+'?id='+talk.id+'&message='+m.id).then(d=>({...d,framed:true}));
 x.catch(()=>talk.works.delete(m.id));
 talk.works.set(m.id,x);
 }
@@ -3588,7 +3629,7 @@ pollChannel(talk);
 
 $('channelForm').addEventListener('submit',async e=>{
 e.preventDefault();
-const talk=channel,btn=e.target.querySelector('button');
+const talk=channel,btn=e.target.querySelector('.sendbtn');
 const text=$('channelText').value.trim();
 if(!talk||!text||btn.disabled)return;
 btn.disabled=true;
@@ -3613,6 +3654,232 @@ e.preventDefault();
 $('channelForm').requestSubmit();
 }
 });
+
+/* ---------- مرفقات الرسائل (القنوات والأصدقاء) ----------
+الفحص هنا للسرعة فقط، والسيرفر يعيد كل الفحوصات ويتأكد من نوع الملف الحقيقي */
+
+const MB=1024*1024;
+const FILE_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm','application/pdf':'pdf','text/plain':'txt'};
+const FILE_MAX={image:5,video:25,file:10}; // MB
+const PHOTO_SIDE=1600;
+let attachTo=null; // المكان الذي فُتحت منه قائمة المرفقات
+let uploading=null; // {talk,xhr,canceled} رفع واحد في الوقت نفسه
+
+// كل مكان: المحادثة المفتوحة، ومسارات الإرسال، وما بعد الإرسال
+const TALKS={
+dm:{now:()=>dm,open:dmOpen,path:'/api/messages/',async sent(talk){
+talk.active=Date.now();
+if(talk.loading)await talk.loading.catch(()=>{});
+await fetchDm(talk);
+if(dmOpen(talk))pollDm(talk);
+}},
+channel:{now:()=>channel,open:channelOpen,path:'/api/channel/',async sent(talk){
+if(talk.loading)await talk.loading.catch(()=>{});
+await fetchChannel(talk);
+}}
+};
+
+function fileSize(bytes){
+const big=bytes>=MB;
+return new Intl.NumberFormat(i18n.locale,{style:'unit',unit:big?'megabyte':'kilobyte',maximumFractionDigits:big?1:0}).format(big?bytes/MB:Math.max(1,bytes/1024));
+}
+
+function mediaCard(m){
+const url='/api/media?id='+m.id;
+if(m.kind==='image'){
+const b=el('button','shot'),img=el('img');
+b.type='button';
+b.setAttribute('aria-label',t('attach.openPhoto',{name:m.name}));
+img.loading='lazy';
+img.alt='';
+img.onerror=()=>{b.replaceChildren(el('small','',t('attach.gone')));b.disabled=true;};
+img.src=url;
+b.append(img);
+b.onclick=()=>openPhoto(url,m.name);
+return b;
+}
+if(m.kind==='video'){
+const v=el('video','shot');
+v.controls=v.playsInline=true;
+v.preload='metadata';
+v.setAttribute('aria-label',m.name);
+v.src=url;
+return v;
+}
+const card=el('div','filecard'),who=el('div','who'),get=el('a','iconbtn');
+who.append(autoText('b','',m.name),el('small','',fileSize(m.size)));
+get.href=url;
+get.download=m.name;
+get.setAttribute('aria-label',t('attach.download',{name:m.name}));
+get.append(icon('save'));
+card.append(icon('markdown'),who,get);
+return card;
+}
+
+function openPhoto(url,name){
+$('photoImage').src=url;
+$('photoImage').alt=name;
+$('photo').showModal();
+}
+
+function closePhoto(){if($('photo').open)$('photo').close();}
+
+$('photo').addEventListener('close',()=>$('photoImage').removeAttribute('src'));
+$('photo').addEventListener('click',e=>{if(e.target===$('photo'))closePhoto();});
+
+// الخروج من المحادثة يلغي رفعها
+function leaveTalk(talk){
+closePhoto();
+if(!talk)return;
+if(attachTo&&attachTo.talk===talk)attachTo=null;
+if(uploading&&uploading.talk===talk)cancelUpload();
+}
+
+for(const place of Object.keys(TALKS))$(place+'Attach').onclick=()=>{
+const talk=TALKS[place].now();
+if(!talk)return;
+if(uploading){toast(t('attach.busy'));return;}
+attachTo={place,talk};
+const pick=input=>()=>{closePicker();$(input).value='';$(input).click();};
+openPicker(t('attach.button'),
+pickerRow(t('attach.media'),icon('image'),pick('attachMedia')),
+pickerRow(t('attach.file'),icon('markdown'),pick('attachFile')),
+pickerRow(t('attach.work'),icon('grid'),()=>pickWork(attachTo)),
+el('p','pagemsg',t('attach.hint')));
+};
+
+async function pickWork(to){
+const ticket=openPicker(t('attach.work'),el('p','pagemsg',t('common.loading')));
+try{
+const list=(await profileApi('/api/works')).works;
+if(ticket!==pickerTicket)return;
+$('pickerBody').replaceChildren(...list.length?list.map(x=>{
+const row=pickerRow(x.title,icon(x.type),()=>pickerDo(()=>profileApi(TALKS[to.place].path+'works?id='+to.talk.id,sendJson({work_id:x.id})),()=>afterSend(to)));
+row.append(el('small','',typeName(x.type)));
+return row;
+}):[emptyLibrary()]);
+}catch(e){
+if(ticket===pickerTicket)$('pickerBody').replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+async function afterSend({place,talk}){
+const at=TALKS[place];
+if(!at.open(talk))return;
+await at.sent(talk).catch(()=>{}); // إذا تعذّر التحديث الآن فستظهر الرسالة مع التحديث التالي
+if(at.open(talk))$(place).scrollTop=$(place).scrollHeight;
+}
+
+for(const id of ['attachMedia','attachFile'])$(id).addEventListener('change',e=>{
+const file=e.target.files[0];
+if(file&&attachTo&&!uploading)sendFile(attachTo,file,id==='attachFile');
+});
+
+// بعض الأجهزة لا تحدد نوع الملف، فنأخذه من الامتداد
+function fileType(file){
+if(Object.hasOwn(FILE_TYPES,file.type))return file.type;
+const ext=(file.name.match(/\.(\w+)$/)||['',''])[1].toLowerCase();
+return file.type?'':Object.keys(FILE_TYPES).find(k=>FILE_TYPES[k]===ext)||'';
+}
+
+async function sendFile(to,file,isFile){
+const job=uploading={talk:to.talk,xhr:null,canceled:false};
+const bar=uploadBar(to.place,file.name);
+try{
+let type=fileType(file),body=file;
+const kind=type.split('/')[0];
+if(!type||isFile!==(kind!=='image'&&kind!=='video'))throw fault('error.mediaType');
+if(kind==='image'&&type!=='image/gif'){ // الرسم على canvas يوقف حركة gif
+body=await shrinkForChat(file,type);
+type=body.type;
+}
+const max=FILE_MAX[isFile?'file':kind];
+if(body.size>max*MB)throw fault('error.mediaTooBig',{max});
+if(!body.size)throw fault('error.fileInvalid');
+if(job.canceled)throw fault('attach.canceled');
+const ext=FILE_TYPES[type],own=file.name.match(/^(.*)\.(\w+)$/);
+const name=type==='image/jpeg'&&own&&/^jpe?g$/i.test(own[2])?file.name:(own?own[1]:file.name)+'.'+ext;
+await sendBytes(job,TALKS[to.place].path+'media?id='+to.talk.id+'&name='+encodeURIComponent(name),body,type,bar.progress);
+if(uploading===job)uploading=null;
+bar.close();
+await afterSend(to);
+}catch(e){
+if(uploading===job)uploading=null;
+if(e.key==='attach.canceled'){bar.close();toast(e.message);}
+else bar.failed(e.message);
+}
+}
+
+// fetch لا يعطي تقدم الرفع، لذلك XMLHttpRequest
+function sendBytes(job,url,body,type,progress){
+return new Promise((ok,no)=>{
+const x=job.xhr=new XMLHttpRequest();
+x.open('POST',url);
+x.setRequestHeader('content-type',type);
+x.responseType='json';
+x.upload.onprogress=e=>{if(e.lengthComputable)progress(Math.floor(e.loaded/e.total*100));};
+x.onload=()=>{try{ok(readReply(x.response||{},x.status));}catch(e){no(e);}};
+x.onerror=()=>no(fault('error.offline'));
+x.onabort=()=>no(fault('attach.canceled'));
+x.send(body);
+});
+}
+
+function cancelUpload(){
+if(!uploading)return;
+uploading.canceled=true;
+if(uploading.xhr)uploading.xhr.abort();
+}
+
+function uploadBar(place,name){
+const box=$(place+'Upload'),line=el('div','who'),state=el('small','',t('story.preparing')),meter=el('progress');
+line.setAttribute('role','status');
+meter.max=100;
+meter.setAttribute('aria-label',t('attach.progress'));
+line.append(autoText('b','',name),state,meter);
+const cancel=iconButton('x',t('attach.cancel'),cancelUpload);
+box.classList.remove('bad');
+box.replaceChildren(line,cancel);
+box.hidden=false;
+const close=()=>{box.hidden=true;box.replaceChildren();};
+return {
+close,
+progress(percent){
+meter.value=percent;
+state.textContent=percent<100?t('story.uploading',{percent}):t('attach.finishing');
+},
+failed(text){
+box.classList.add('bad');
+state.textContent=text;
+meter.remove();
+cancel.setAttribute('aria-label',t('common.close'));
+cancel.onclick=close;
+}
+};
+}
+
+// يصغّر الصورة إلى 1600px، وإعادة رسمها تحذف البيانات المخفية داخلها مثل موقع التصوير
+async function shrinkForChat(file,type){
+const url=URL.createObjectURL(file);
+try{
+const img=await loadMedia({url});
+const c=fitCanvas(img.naturalWidth,img.naturalHeight,PHOTO_SIDE);
+const g=c.getContext('2d');
+g.imageSmoothingQuality='high';
+// webp يحفظ الشفافية. المتصفح الذي لا يدعمه يرجع png فننتقل إلى jpeg بخلفية بيضاء
+for(const out of type==='image/jpeg'?['image/jpeg']:['image/webp','image/jpeg'])for(const quality of [.85,.7,.5]){
+g.clearRect(0,0,c.width,c.height);
+if(out==='image/jpeg'){g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);}
+g.drawImage(img,0,0,c.width,c.height);
+const blob=await new Promise(ok=>c.toBlob(ok,out,quality));
+if(blob&&blob.type===out&&blob.size<=FILE_MAX.image*MB)return blob;
+}
+}catch(e){
+}finally{
+URL.revokeObjectURL(url);
+}
+throw fault('profile.badImage');
+}
 
 /* ---------- اكتشاف الأعمال بالردود ---------- */
 
@@ -4082,7 +4349,7 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key!=='Escape'||$('picker').open||$('usernamePage').open||$('codePage').open)return; // النوافذ تغلق نفسها
+if(e.key!=='Escape'||$('picker').open||$('photo').open||$('usernamePage').open||$('codePage').open)return; // النوافذ تغلق نفسها
 if(adding)openFromLink();
 else if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
