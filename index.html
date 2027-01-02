@@ -116,10 +116,12 @@
 <h2>Enkidu AI</h2>
 <p id="authTitle"></p>
 <input id="authUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required data-i18n-attr="placeholder=auth.username;aria-label=auth.username">
+<input id="authCode" type="text" dir="auto" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" hidden data-i18n-attr="placeholder=recovery.title;aria-label=recovery.title">
 <input id="authPass" type="password" maxlength="128" required data-i18n-attr="placeholder=auth.password;aria-label=auth.password">
 <button id="authSubmit" type="submit"></button>
 <div id="authMsg" role="alert"></div>
 <button id="authSwitch" type="button"></button>
+<button id="authForgot" type="button" data-i18n="auth.forgot"></button>
 <button id="authCancel" type="button" data-i18n="common.back" hidden></button>
 </form>
 </div>
@@ -203,6 +205,17 @@
 <small data-i18n="security.passwordHint"></small>
 <div class="pagemsg" role="status"></div>
 <button class="primary" type="submit" data-i18n="common.save"></button>
+</form>
+</details>
+<details id="recoveryBox" class="drop">
+<summary><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="recovery.title"></span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></summary>
+<form id="recoveryForm" class="fields">
+<small id="recoveryState"></small>
+<small data-i18n="recovery.about"></small>
+<label for="recoveryPass" data-i18n="security.current"></label>
+<input id="recoveryPass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
+<div class="pagemsg" role="status"></div>
+<button class="primary" type="submit" data-i18n="recovery.create"></button>
 </form>
 </details>
 </div>
@@ -497,6 +510,14 @@
 <p id="usernameHint"></p>
 <p data-i18n="security.usernameAbout"></p>
 </form>
+</dialog>
+
+<dialog id="codePage" aria-labelledby="codeTitle" aria-describedby="codeText">
+<h2 id="codeTitle" data-i18n="recovery.saveTitle"></h2>
+<p id="codeText" data-i18n="recovery.saveText"></p>
+<output id="codeValue" dir="ltr"></output>
+<button id="codeCopy" class="secondary" type="button" data-i18n="recovery.copy"></button>
+<button id="codeDone" class="primary" type="button" data-i18n="recovery.done"></button>
 </dialog>
 
 <dialog id="warning" role="alertdialog" aria-labelledby="warningTitle" aria-describedby="warningText">

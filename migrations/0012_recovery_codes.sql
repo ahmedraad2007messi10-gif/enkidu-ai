@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);

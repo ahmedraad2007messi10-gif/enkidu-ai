@@ -16,25 +16,57 @@ const chatList=document.getElementById('chatList');
 let busy=false;
 let chatError=null; // [مفتاح الرسالة، قيمها] حتى تتبع لغة الواجهة
 let user=localStorage.getItem(USER_KEY)||'';
-let registering=false;
+let authMode='in'; // in = دخول، up = حساب جديد، code = كلمة سر جديدة برمز الاسترجاع
 let adding=false; // شاشة الدخول مفتوحة لإضافة حساب، والحساب الحالي ما زال مفتوحاً
 
 /* ---------- الحساب ---------- */
 
 const $=id=>document.getElementById(id);
 
-function setMode(reg){
-registering=reg;
-$('authTitle').textContent=t(reg?'auth.signUpTitle':'auth.signInTitle');
-$('authSubmit').textContent=t(reg?'auth.signUp':'auth.signIn');
-$('authSwitch').textContent=t(reg?'auth.toSignIn':'auth.toSignUp');
-$('authPass').autocomplete=reg?'new-password':'current-password';
+const AUTH={
+in:{url:'/api/login',title:'auth.signInTitle',submit:'auth.signIn',other:'auth.toSignUp',next:'up'},
+up:{url:'/api/register',title:'auth.signUpTitle',submit:'auth.signUp',other:'auth.toSignIn',next:'in'},
+code:{url:'/api/recover',title:'recovery.useTitle',submit:'recovery.use',other:'recovery.toSignIn',next:'in'}
+};
+
+function setMode(mode){
+authMode=mode;
+const m=AUTH[mode];
+const byCode=mode==='code';
+$('authTitle').textContent=t(m.title);
+$('authSubmit').textContent=t(m.submit);
+$('authSwitch').textContent=t(m.other);
+$('authForgot').hidden=mode!=='in';
+$('authCode').hidden=!byCode;
+$('authCode').required=byCode;
+const pass=$('authPass');
+pass.value='';
+pass.placeholder=t(byCode?'security.newPassword':'auth.password');
+pass.setAttribute('aria-label',pass.placeholder);
+pass.autocomplete=mode==='in'?'current-password':'new-password';
 $('authMsg').textContent='';
 }
 
+// يعرض رمز الاسترجاع الجديد وينتظر حتى يؤكد المستخدم أنه حفظه. لا يمكن عرضه مرة ثانية
+function saveCode(code){
+if(!code)return Promise.resolve();
+$('codeValue').textContent=code;
+$('codePage').showModal();
+return new Promise(done=>{
+$('codeDone').onclick=()=>{
+$('codePage').close();
+$('codeValue').textContent='';
+done();
+};
+});
+}
+
+$('codePage').addEventListener('cancel',e=>e.preventDefault());
+$('codeCopy').onclick=e=>copyText($('codeValue').textContent,e.target);
+
 function showAuth(msg){
 $('usernamePage').close(); // النافذة تظهر فوق شاشة الدخول
-setMode(false);
+setMode('in');
 adding=false;
 $('authCancel').hidden=true;
 $('authMsg').textContent=msg||'';
@@ -134,24 +166,27 @@ $('warningOk').onclick=()=>$('warning').close();
 // يرجع رسالة الحظر إذا كان الحساب محظوراً من التطبيق
 function banMessage(d,status){return d&&d.error&&d.error.code==='BANNED'?serverFault(d,status).message:'';}
 
-$('authSwitch').onclick=()=>setMode(!registering);
+$('authSwitch').onclick=()=>setMode(AUTH[authMode].next);
+$('authForgot').onclick=()=>setMode('code');
 
 $('authForm').addEventListener('submit',async e=>{
 e.preventDefault();
 const btn=$('authSubmit');
 const msg=$('authMsg');
 if(btn.disabled)return;
-btn.disabled=$('authSwitch').disabled=true;
+btn.disabled=$('authSwitch').disabled=$('authForgot').disabled=true;
 msg.textContent='';
 try{
-const r=await fetch(registering?'/api/register':'/api/login',{
+const byCode=authMode==='code';
+const r=await fetch(AUTH[authMode].url,{
 method:'POST',
 headers:{'content-type':'application/json'},
-body:JSON.stringify({username:$('authUser').value,password:$('authPass').value})
+body:JSON.stringify(byCode?{username:$('authUser').value,code:$('authCode').value,next:$('authPass').value}:{username:$('authUser').value,password:$('authPass').value})
 });
 const d=await r.json().catch(()=>({}));
 if(r.ok){
 $('authForm').reset();
+await saveCode(d.recovery_code);
 if(adding){openAccount(d.username);return;}
 enter(d);
 openFromLink();
@@ -161,7 +196,7 @@ msg.textContent=serverFault(d,r.status).message;
 }catch(err){
 msg.textContent=t('error.offline');
 }
-btn.disabled=$('authSwitch').disabled=false;
+btn.disabled=$('authSwitch').disabled=$('authForgot').disabled=false;
 });
 
 async function logout(){
@@ -299,24 +334,49 @@ msg.textContent=err.message;
 }
 });
 
-$('passwordForm').addEventListener('submit',async e=>{
+function securityForm(form,send){
+form.addEventListener('submit',async e=>{
 e.preventDefault();
-const form=e.target;
 const msg=form.querySelector('.pagemsg');
 const button=form.querySelector('button');
 if(button.disabled)return;
-if($('newPass').value!==$('newPass2').value){msg.textContent=t('security.mismatch');return;}
 button.disabled=true;
 msg.textContent=t('common.saving');
 try{
-await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value}));
+const [d,text]=await send();
 form.reset();
-msg.textContent=t('security.passwordSaved');
+msg.textContent=text;
+if(d.recovery_code)drawCodeState(true);
+await saveCode(d.recovery_code);
 }catch(err){
 msg.textContent=err.message;
 }
 button.disabled=false;
 });
+}
+
+securityForm($('passwordForm'),async()=>{
+if($('newPass').value!==$('newPass2').value)throw fault('security.mismatch');
+return [await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value})),t('security.passwordSaved')];
+});
+
+securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:$('recoveryPass').value})),t('recovery.created')]);
+
+function drawCodeState(has){$('recoveryState').textContent=t(has?'recovery.has':'recovery.none');}
+
+async function loadSecurity(ticket){
+for(const form of [$('passwordForm'),$('recoveryForm')]){
+form.reset();
+form.querySelector('.pagemsg').textContent='';
+}
+$('passwordUser').value=user;
+$('recoveryState').textContent='';
+if(!user)return;
+try{
+const d=await profileApi('/api/account');
+if(ticket===profileRequest)drawCodeState(d.has_code);
+}catch(e){} // الحالة للتوضيح فقط
+}
 
 $('addAccount').onclick=()=>{
 if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
@@ -592,10 +652,8 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
-$('passwordForm').reset();
-$('passwordForm').querySelector('.pagemsg').textContent='';
-$('passwordUser').value=user;
 loadAccounts(ticket);
+loadSecurity(ticket);
 }
 $('dm').hidden=!dm;
 if(friends||dm){
@@ -652,13 +710,16 @@ return label;
 // يعيد كتابة كل ما هو معروض الآن. بقية الصفحات تُرسم باللغة الجديدة عند فتحها
 function changeLanguage(code){
 i18n.set(code);
-setMode(registering);
+setMode(authMode);
 if(!$('quota').hidden)drawQuota();
 setLevel($('accountLevel').dataset.level);
 $('searchResults').replaceChildren();
 $('friendLists').replaceChildren();
 $('friendsMsg').textContent='';
-if(!$('settings').hidden)loadAccounts(profileRequest);
+if(!$('settings').hidden){
+loadAccounts(profileRequest);
+loadSecurity(profileRequest);
+}
 // الرد الذي يُكتب الآن ليس محفوظاً بعد، فنعيده كما هو
 const live=busy&&messages.lastChild;
 render();
@@ -3577,7 +3638,7 @@ const ta=document.createElement('textarea');
 ta.value=text;
 ta.style.position='fixed';
 ta.style.opacity='0';
-document.body.appendChild(ta);
+(document.querySelector('dialog[open]')||document.body).appendChild(ta); // ما خارج النافذة المفتوحة لا يمكن تحديده
 ta.select();
 try{document.execCommand('copy');}catch(_){}
 ta.remove();
@@ -3757,7 +3818,7 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key!=='Escape'||$('picker').open||$('usernamePage').open)return; // النوافذ تغلق نفسها
+if(e.key!=='Escape'||$('picker').open||$('usernamePage').open||$('codePage').open)return; // النوافذ تغلق نفسها
 if(adding)openFromLink();
 else if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
