@@ -86,7 +86,7 @@ header strong{font-size:20px}
 #codeNotice div{grid-column:2/-1}
 #codeNotice p{margin:0;color:var(--soft);font-size:14px;line-height:1.6}
 #codeNotice .primary{grid-column:1/3}
-main{flex:1;min-height:0;width:100%;max-width:760px;margin:auto;display:flex;flex-direction:column}
+main{flex:1;min-height:0;overflow-y:auto;width:100%;max-width:760px;margin:auto;display:flex;flex-direction:column}
 #welcome{margin:auto 0;padding:20px}
 #welcome h1{font-size:34px;line-height:1.3;margin:0 0 6px}
 #welcome p{color:var(--soft);margin:0 0 24px}
