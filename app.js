@@ -3497,7 +3497,7 @@ const source=m=>c.source&&m===c.messages[0]?'\n\nالعمل ('+c.source.title+')
 const body=JSON.stringify({
 systemInstruction:{parts:[{text:SYSTEM}]},
 contents:h.map((m,i)=>({role:m.role==='user'?'user':'model',parts:[{text:(i===h.length-1?stamp:'')+m.text+source(m)}]})),
-generationConfig:{maxOutputTokens:1024}
+generationConfig:{maxOutputTokens:8192}
 });
 
 const res=await fetch('/api/chat',{
