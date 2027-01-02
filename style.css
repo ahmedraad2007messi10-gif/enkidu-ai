@@ -565,3 +565,5 @@ html[dir=ltr] :is(#serverTitle,.channelrow b,#channelName>*,.chmsg .text,.workca
 #hubHome .person{flex-wrap:wrap}
 #hubHome .person .author{flex:1 0 150px}
 #serverBody>.serverhead{padding-top:24px}
+#hubHome .person:has(button+button) .author{flex-basis:100%}
+#hubHome .person:has(button+button) button{flex:1}
