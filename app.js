@@ -2011,6 +2011,7 @@ const now=viewer,group=now.groups[now.g],s=group.stories[now.s];
 fillAuthor($('storyWho'),group.person,s.created_at);
 $('storyBars').replaceChildren(...group.stories.map((x,i)=>el('span',i<=now.s?'on':'')));
 $('storyDelete').hidden=!s.mine;
+$('storyReport').hidden=s.mine||!user;
 $('storyViews').hidden=!s.mine;
 if(s.mine)drawViews(s);
 $('storyLike').hidden=s.mine||!user;
@@ -2150,6 +2151,16 @@ if(currentStory()===s)drawStoryLike(s);
 btn.disabled=false;
 };
 $('storyClose').onclick=closeStory;
+$('storyReport').onclick=()=>{
+const now=viewer,s=currentStory();
+if(!s)return;
+const video=$('storyStage').querySelector('video');
+if(video)video.pause();
+openReport('/api/story/report?id='+s.id,t('story.report'),()=>{
+toast(t('story.reported'));
+if(viewer===now&&currentStory()===s)dropStory();
+});
+};
 $('storyDelete').onclick=async e=>{
 const btn=e.currentTarget,now=viewer,s=now.groups[now.g].stories[now.s];
 if(btn.disabled||!confirm(t('story.confirmDelete')))return;
@@ -2163,7 +2174,7 @@ btn.disabled=false;
 
 // التالي جهة اليسار في اللغات التي تُكتب من اليمين، وجهة اليمين في غيرها
 document.addEventListener('keydown',e=>{
-if(!viewer||!$('storySheet').hidden)return;
+if(!viewer||!$('storySheet').hidden||$('picker').open)return;
 if(e.key==='ArrowLeft')moveStory(i18n.rtl?1:-1);
 if(e.key==='ArrowRight')moveStory(i18n.rtl?-1:1);
 });
@@ -2931,7 +2942,7 @@ function openMessageMenu(talk,m){
 const rows=[];
 const refresh=()=>{if(channelOpen(talk))fetchChannel(talk).catch(()=>{});};
 const url=path=>path+'?id='+talk.id+'&message='+m.id;
-if(!m.mine)rows.push(pickerRow(t('channel.report'),icon('flag'),()=>openChannelReport(url('/api/channel/report'))));
+if(!m.mine)rows.push(pickerRow(t('channel.report'),icon('flag'),()=>openReport(url('/api/channel/report'),t('channel.reportWhy'),()=>toast(t('posts.reported')))));
 if(m.mine||isMod(talk.role))rows.push(pickerRow(t('channel.deleteMessage'),icon('trash'),()=>{
 if(confirm(t('channel.confirmMessage')))pickerDo(()=>profileApi(url('/api/channel/message'),{method:'DELETE'}),refresh);
 },'danger'));
@@ -2941,7 +2952,8 @@ if(channelOpen(talk))resetChannel(talk).catch(()=>{});
 openPicker(t('channel.more'),...rows);
 }
 
-function openChannelReport(url){
+// نافذة بلاغ واحدة لرسائل القنوات وللقصص
+function openReport(url,title,done){
 const form=el('form','fields');
 const reason=el('textarea');
 reason.dir='auto';
@@ -2950,7 +2962,7 @@ reason.minLength=3;
 reason.maxLength=300;
 reason.required=true;
 reason.placeholder=t('posts.reportPlaceholder');
-reason.setAttribute('aria-label',t('channel.reportWhy'));
+reason.setAttribute('aria-label',title);
 const chips=el('div','chips');
 chips.append(...['posts.reportAbuse','posts.reportScam','posts.reportStolen'].map(key=>{
 const b=el('button','',t(key));
@@ -2961,9 +2973,9 @@ return b;
 form.append(chips,reason,el('button','primary',t('posts.reportSend')));
 form.onsubmit=e=>{
 e.preventDefault();
-pickerDo(()=>profileApi(url,sendJson({reason:reason.value})),()=>toast(t('posts.reported')));
+pickerDo(()=>profileApi(url,sendJson({reason:reason.value})),done);
 };
-openPicker(t('channel.reportWhy'),form);
+openPicker(title,form);
 }
 
 // طلب واحد فقط بنفس الوقت حتى لا تتكرر رسالة
@@ -3314,12 +3326,12 @@ messages.appendChild(div);
 return div;
 }
 
-async function copyText(t,btn){
+async function copyText(text,btn){
 try{
-await navigator.clipboard.writeText(t);
+await navigator.clipboard.writeText(text);
 }catch(e){
 const ta=document.createElement('textarea');
-ta.value=t;
+ta.value=text;
 ta.style.position='fixed';
 ta.style.opacity='0';
 document.body.appendChild(ta);
