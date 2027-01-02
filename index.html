@@ -53,12 +53,14 @@
 <symbol id="i-down" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
 <symbol id="i-invite" viewBox="0 0 24 24"><circle cx="10" cy="8" r="4"/><path d="M3 20c1-3.700 3.700-5.500 7-5.500 1.300 0 2.500.3 3.500.8M18 14v6M15 17h6"/></symbol>
 <symbol id="i-hash" viewBox="0 0 24 24"><path d="M10 4L8 20M16 4l-2 16M5 9h15M4 15h15"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V10a6 6 0 0 1 12 0v6l2 2H4zM10 21h4"/></symbol>
 <symbol id="i-more" viewBox="0 0 24 24"><path d="M12 6h.01M12 12h.01M12 18h.01" stroke-width="3"/></symbol>
 </svg>
 <header>
 <button class="menu" onclick="toggleDrawer(true)" data-i18n-attr="aria-label=drawer.open"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
 <strong>Enkidu</strong>
 <div id="quota" hidden></div>
+<a class="iconbtn bell" href="#notices" hidden data-i18n-attr="aria-label=notices.title"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="bellBadge" hidden></span></a>
 </header>
 
 <div id="overlay" onclick="toggleDrawer(false)"></div>
@@ -247,6 +249,15 @@
 </div>
 </section>
 
+<section id="notices" class="page" aria-labelledby="noticesTitle" hidden>
+<div class="phead">
+<button id="noticesBack" class="iconbtn" type="button" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
+<h1 id="noticesTitle" data-i18n="notices.title"></h1>
+</div>
+<div id="noticesMsg" class="pagemsg" role="status"></div>
+<div id="noticeList"></div>
+</section>
+
 <section id="friends" class="page" aria-labelledby="friendsTitle" hidden>
 <div class="phead"><h1 id="friendsTitle" data-i18n="nav.friends"></h1></div>
 <form id="searchForm" role="search">
@@ -367,6 +378,7 @@
 <div class="phead">
 <button id="postBack" class="iconbtn" data-i18n-attr="aria-label=common.back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button>
 <h1 id="postsTitle"></h1>
+<a class="iconbtn bell" href="#notices" hidden data-i18n-attr="aria-label=notices.title"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="bellBadge" hidden></span></a>
 <button class="guest" onclick="closeProfile()" data-i18n="common.signIn"></button>
 </div>
 <div id="postsMsg" class="pagemsg" role="status"></div>
