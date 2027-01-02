@@ -135,6 +135,16 @@ text:{
 'security.repeat':'أعد كتابة كلمة السر الجديدة',
 'security.passwordHint':'8 أحرف على الأقل. بعد التغيير يخرج حسابك من كل الأجهزة الأخرى، وتحصل على رمز استرجاع جديد.',
 'security.passwordSaved':'تم تغيير كلمة السر ✓',
+'push.title':'إشعارات الهاتف',
+'push.off':'تصلك والتطبيق مغلق عند رسالة أو تعليق أو طلب صداقة أو دعوة إلى سيرفر. يظهر الاسم وجزء من النص على الشاشة.',
+'push.on':'مفعّلة على هذا الجهاز ✓',
+'push.blocked':'الإشعارات محظورة لهذا الموقع. اسمح بها من إعدادات الموقع في المتصفح، ثم حدّث الصفحة.',
+'push.unsupported':'غير متاحة هنا. على أندرويد افتح الموقع من متصفح Chrome. على آيفون أضف الموقع إلى الشاشة الرئيسية وافتحه منها.',
+'push.start':'تفعيل الإشعارات',
+'push.stop':'إيقاف الإشعارات',
+'push.started':'تم التفعيل. سيصلك إشعار تجريبي الآن.',
+'push.failed':'تعذّر التفعيل من المتصفح. تأكد من الاتصال وحاول مرة أخرى.',
+'push.hello':'إشعارات الهاتف تعمل ✓',
 'notices.title':'الإشعارات',
 'notices.none':'لا توجد إشعارات بعد.',
 'notices.new':'لديك إشعار جديد',
@@ -426,6 +436,8 @@ text:{
 'error.usernameWait':{one:'يمكنك تغيير اسم المستخدم غداً',two:'يمكنك تغيير اسم المستخدم بعد يومين',few:'يمكنك تغيير اسم المستخدم بعد {n} أيام',other:'يمكنك تغيير اسم المستخدم بعد {n} يوماً'},
 'error.displayNameWait':{one:'يمكنك تغيير اسم العرض غداً',two:'يمكنك تغيير اسم العرض بعد يومين',few:'يمكنك تغيير اسم العرض بعد {n} أيام',other:'يمكنك تغيير اسم العرض بعد {n} يوماً'},
 'error.wrongPassword':'كلمة السر الحالية غير صحيحة',
+'error.pushOff':'إشعارات الهاتف غير مفعّلة على السيرفر بعد',
+'error.pushBrowser':'متصفحك غير مدعوم لإشعارات الهاتف. جرّب Chrome.',
 'error.hasCode':'لديك رمز بالفعل. حدّث الصفحة واكتب كلمة السر لإنشاء غيره.',
 'error.recovery':'اسم المستخدم أو رمز الاسترجاع غير صحيح',
 'error.samePassword':'اختر كلمة سر مختلفة عن الحالية',
@@ -634,6 +646,16 @@ text:{
 'security.repeat':'Repeat the new password',
 'security.passwordHint':'At least 8 characters. Changing it signs your account out on all other devices and gives you a new recovery code.',
 'security.passwordSaved':'Password changed ✓',
+'push.title':'Phone notifications',
+'push.off':'Get them even when the app is closed: messages, comments, friend requests and server invites. The name and part of the text appear on your screen.',
+'push.on':'On for this device ✓',
+'push.blocked':'Notifications are blocked for this site. Allow them in the browser’s site settings, then refresh the page.',
+'push.unsupported':'Not available here. On Android, open the site in Chrome. On iPhone, add the site to your Home Screen and open it from there.',
+'push.start':'Turn on notifications',
+'push.stop':'Turn off notifications',
+'push.started':'Turned on. A test notification is on its way.',
+'push.failed':'The browser could not turn them on. Check your connection and try again.',
+'push.hello':'Phone notifications are working ✓',
 'notices.title':'Notifications',
 'notices.none':'No notifications yet.',
 'notices.new':'You have a new notification',
@@ -925,6 +947,8 @@ text:{
 'error.usernameWait':{one:'You can change your username in {n} day',other:'You can change your username in {n} days'},
 'error.displayNameWait':{one:'You can change your display name in {n} day',other:'You can change your display name in {n} days'},
 'error.wrongPassword':'The current password is wrong',
+'error.pushOff':'Phone notifications are not set up on the server yet',
+'error.pushBrowser':'Your browser is not supported for phone notifications. Try Chrome.',
 'error.hasCode':'You already have a code. Refresh the page and enter your password to create another.',
 'error.recovery':'Wrong username or recovery code',
 'error.samePassword':'Choose a password different from the current one',
@@ -1016,7 +1040,10 @@ let lang=DEFAULT;
 try{lang=localStorage.getItem(KEY)||DEFAULT;}catch(e){}
 if(!Object.hasOwn(LANGUAGES,lang))lang=DEFAULT;
 
+const page=typeof document!=='undefined'; // sw.js يستخدم النصوص بلا صفحة
+
 function setRoot(){
+if(!page)return;
 document.documentElement.lang=lang;
 document.documentElement.dir=LANGUAGES[lang].dir;
 }
@@ -1033,6 +1060,7 @@ return text.replace(/\{(\w+)\}/g,(m,name)=>Object.hasOwn(params,name)?String(par
 
 // يملأ النصوص الثابتة في index.html
 function fill(){
+if(!page)return;
 document.querySelectorAll('[data-i18n]').forEach(e=>{e.textContent=t(e.dataset.i18n);});
 document.querySelectorAll('[data-i18n-attr]').forEach(e=>e.dataset.i18nAttr.split(';').forEach(pair=>{
 const [name,key]=pair.split('=');

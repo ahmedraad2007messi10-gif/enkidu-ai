@@ -634,3 +634,8 @@ html[dir=ltr] :is(#serverTitle,.channelrow b,#channelName>*,.chmsg .text,.workca
 #serverBody>.serverhead{padding-top:24px}
 #hubHome .person:has(button+button) .author{flex-basis:100%}
 #hubHome .person:has(button+button) button{flex:1}
+
+.pushBox{display:flex;flex-direction:column;gap:10px}
+.pushBox small{color:var(--soft)}
+#noticePush{margin:4px 16px 14px;padding:14px;border:1px solid var(--line);border-radius:18px;background:var(--card)}
+#settingsList .pushSwitch.secondary{background:var(--bg)}

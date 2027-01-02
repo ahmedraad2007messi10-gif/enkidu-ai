@@ -1,3 +1,5 @@
+import {waitUntil} from 'cloudflare:workers';
+
 const MODELS=['gemini-3.5-flash-lite','gemini-2.5-flash-lite','gemini-3.6-flash','gemini-3.8-flash'];
 const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
 
@@ -971,6 +973,7 @@ const text=plainText(d.text).replace(/\n{3,}/g,'\n\n');
 if(!text||[...text].length>500)return fail(400,'comment');
 await protect(env,(await loadSettings(env)).rules,user.id,text,false);
 await db.addComment(env,user.id,id,text);
+waitUntil(pushComment(request,env,user.id,id,text));
 return json({comment_list:await commentsView(env,id)},201);
 });
 
@@ -1364,7 +1367,10 @@ if(!other)return fail(404,'noUser');
 if(other===user.id)return fail(400,'addSelf');
 
 const {state,full}=await friendsDb[d.action](env,user.id,other);
-if(state===FRIEND_ACTIONS[d.action])return json({state},200);
+if(state===FRIEND_ACTIONS[d.action]){
+if(d.action==='add')waitUntil(push(request,env,user.id,other,'request',{}));
+return json({state},200);
+}
 if(d.action==='add'&&state==='none'){
 if(full)return fail(409,'friendsFull',{max:MAX_FRIENDS},'FRIENDS_FULL');
 return fail(429,'requestLimit',{limit:FRIEND_REQUESTS_PER_DAY},'FRIEND_REQUEST_LIMIT');
@@ -1486,6 +1492,154 @@ await noticesDb.see(env,user.id,Math.min(d.until,Date.now()));
 return json({ok:true},200);
 }
 
+/* ---------- إشعارات الهاتف (Web Push) ----------
+الجدولان push_keys وpush_devices: التفاصيل في migrations/0014_push.sql
+المحتوى مشفّر للجهاز نفسه (RFC 8291)، فخدمة المتصفح التي توصله لا تقرأه.
+مفتاح السيرفر يُنشأ مرة واحدة وحده. حذفه يوقف كل الأجهزة حتى تُفعّل من جديد */
+
+const DEVICES_MAX=10;
+// خدمات المتصفحات المعروفة فقط، حتى لا يُستخدم السيرفر لإرسال طلبات إلى مواقع أخرى
+const PUSH_HOSTS=/^(fcm\.googleapis\.com|([a-z0-9-]+\.)+(push\.services\.mozilla\.com|push\.apple\.com|notify\.windows\.com))$/;
+// لكل مرسل ومستقبل: [العدد، المدة]، حتى لا يُزعج أحد هاتف غيره بالتكرار
+const PUSH_LIMITS={message:[30,10*MINUTE],comment:[10,10*MINUTE],request:[1,24*60*MINUTE],invite:[3,24*60*MINUTE],hello:[5,10*MINUTE]};
+
+const pushDb={
+key:env=>env.DB.prepare('SELECT public_key,private_key FROM push_keys WHERE id=1').first(),
+addKey:(env,open,secret)=>env.DB.prepare('INSERT INTO push_keys (id,public_key,private_key) VALUES (1,?1,?2) ON CONFLICT (id) DO NOTHING').bind(open,secret).run(),
+// الجهاز لحساب واحد: الحساب المفتوح فيه الآن
+add:(env,userId,d)=>env.DB.batch([
+env.DB.prepare('INSERT INTO push_devices (endpoint,user_id,p256dh,auth,lang,created_at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT (endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,lang=excluded.lang,created_at=excluded.created_at').bind(d.endpoint,userId,d.p256dh,d.auth,d.lang,Date.now()),
+env.DB.prepare('DELETE FROM push_devices WHERE user_id=?1 AND endpoint NOT IN (SELECT endpoint FROM push_devices WHERE user_id=?1 ORDER BY created_at DESC LIMIT ?2)').bind(userId,DEVICES_MAX)
+]),
+remove:(env,userId,endpoint)=>env.DB.prepare('DELETE FROM push_devices WHERE endpoint=?1 AND user_id=?2').bind(endpoint,userId).run(),
+// تغيير كلمة السر يُخرج الأجهزة الأخرى، فيتوقف الإرسال إليها أيضاً
+of:async(env,userId)=>(await env.DB.prepare(`SELECT d.* FROM push_devices d JOIN users u ON u.id=d.user_id WHERE d.user_id=?1 AND u.banned=0
+AND d.created_at>=COALESCE((SELECT password_at FROM account_changes WHERE user_id=?1),0)`).bind(userId).all()).results
+};
+
+async function serverKey(env){
+let key=await pushDb.key(env);
+if(key)return key;
+const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+await pushDb.addKey(env,b64(await crypto.subtle.exportKey('raw',pair.publicKey)),JSON.stringify(await crypto.subtle.exportKey('jwk',pair.privateKey)));
+return pushDb.key(env); // قد يكون طلب آخر سبقنا وحفظ مفتاحه
+}
+
+async function hkdf(salt,secret,info,length){
+const key=await crypto.subtle.importKey('raw',secret,'HKDF',false,['deriveBits']);
+return crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt,info},key,length*8);
+}
+
+function joinBytes(...parts){
+return new Uint8Array(parts.flatMap(p=>[...new Uint8Array(p)]));
+}
+
+const P256={name:'ECDH',namedCurve:'P-256'};
+
+async function pushBody(device,text){
+const theirs=unb64(device.p256dh);
+const pair=await crypto.subtle.generateKey(P256,true,['deriveBits']);
+const mine=await crypto.subtle.exportKey('raw',pair.publicKey);
+const shared=await crypto.subtle.deriveBits({name:'ECDH',public:await crypto.subtle.importKey('raw',theirs,P256,false,[])},pair.privateKey,256);
+const secret=await hkdf(unb64(device.auth),shared,joinBytes(enc.encode('WebPush: info\0'),theirs,mine),32);
+const salt=crypto.getRandomValues(new Uint8Array(16));
+const key=await crypto.subtle.importKey('raw',await hkdf(salt,secret,enc.encode('Content-Encoding: aes128gcm\0'),16),'AES-GCM',false,['encrypt']);
+const iv=await hkdf(salt,secret,enc.encode('Content-Encoding: nonce\0'),12);
+// بعد الملح: حجم السجل 4096، ثم طول المفتاح 65. والرقم 2 يعني آخر سجل
+return joinBytes(salt,[0,0,16,0,65],mine,await crypto.subtle.encrypt({name:'AES-GCM',iv},key,joinBytes(enc.encode(text),[2])));
+}
+
+async function pushToken(key,site,endpoint){
+const part=o=>b64(enc.encode(JSON.stringify(o)));
+const text=part({typ:'JWT',alg:'ES256'})+'.'+part({aud:new URL(endpoint).origin,exp:Math.floor(Date.now()/1000)+12*3600,sub:site});
+const secret=await crypto.subtle.importKey('jwk',JSON.parse(key.private_key),{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+return text+'.'+b64(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},secret,enc.encode(text)));
+}
+
+async function pushDevice(env,key,site,device,note){
+const r=await fetch(device.endpoint,{
+method:'POST',
+redirect:'manual',
+signal:AbortSignal.timeout(10000),
+headers:{
+'Authorization':`vapid t=${await pushToken(key,site,device.endpoint)},k=${key.public_key}`,
+'Content-Encoding':'aes128gcm',
+'Content-Type':'application/octet-stream',
+'TTL':'86400',
+'Urgency':'high'
+},
+body:await pushBody(device,JSON.stringify({...note,lang:device.lang}))
+});
+if(r.status===404||r.status===410)await pushDb.remove(env,device.user_id,device.endpoint); // أُلغي من الجهاز
+else if(!r.ok)console.error('push',r.status);
+}
+
+// تعمل بعد الرد على صاحب الطلب، ولا يفشل طلبه بسببها أبداً. النص يكتبه sw.js بلغة الجهاز
+async function push(request,env,from,to,kind,{title='',text='',target=null}){
+try{
+const devices=await pushDb.of(env,to);
+if(!devices.length)return;
+const [limit,duration]=PUSH_LIMITS[kind];
+if(!await limitsDb.take(env,`push:${kind}:${from}:${to}`,duration,limit))return;
+const a=await env.DB.prepare('SELECT public_id,display_name,avatar IS NOT NULL AS has_avatar,avatar_version FROM profiles WHERE user_id=?1').bind(from).first();
+if(!a)return;
+const key=await serverKey(env);
+const note={kind,name:a.display_name,icon:avatarUrl(a),who:a.public_id,target,title,text:[...text].slice(0,200).join('')};
+const site=new URL(request.url).origin;
+await Promise.all(devices.map(d=>pushDevice(env,key,site,d,note).catch(e=>console.error('push',e.name))));
+}catch(e){
+if(!noTable(e,'push_devices'))console.error(e);
+}
+}
+
+async function pushComment(request,env,from,postId,text){
+const p=await env.DB.prepare('SELECT user_id,title FROM posts WHERE id=?1').bind(postId).first().catch(()=>null);
+if(p&&p.user_id!==from)await push(request,env,from,p.user_id,'comment',{title:p.title,text,target:postId});
+}
+
+// يلف عمليات الأجهزة: إذا لم يُنشأ الجدول بعد نقول ذلك بدل خطأ عام
+const onDevices=work=>async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+try{
+return await work(request,env,user);
+}catch(e){
+if(noTable(e,'push_keys')||noTable(e,'push_devices'))return fail(503,'pushOff');
+throw e;
+}
+};
+
+const pushKey=onDevices(async(request,env)=>json({key:(await serverKey(env)).public_key},200));
+
+function pushEndpoint(value){
+if(typeof value!=='string'||value.length>1000)return null;
+try{
+const u=new URL(value);
+return u.protocol==='https:'&&!u.port&&!u.username&&PUSH_HOSTS.test(u.hostname)?u.href:null;
+}catch(e){return null;}
+}
+
+const addDevice=onDevices(async(request,env,user)=>{
+const d=await readJson(request,3000);
+if(!d||typeof d.p256dh!=='string'||typeof d.auth!=='string'||typeof d.lang!=='string'||!/^[a-z]{2}$/.test(d.lang))return fail(400,'badData');
+const endpoint=pushEndpoint(d.endpoint);
+if(!endpoint)return fail(400,'pushBrowser');
+try{
+if(unb64(d.auth).length!==16)throw new Error();
+await crypto.subtle.importKey('raw',unb64(d.p256dh),P256,false,[]);
+}catch(e){return fail(400,'badData');}
+await pushDb.add(env,user.id,{endpoint,p256dh:d.p256dh,auth:d.auth,lang:d.lang});
+if(d.hello===true)waitUntil(push(request,env,user.id,user.id,'hello',{}));
+return json({ok:true},200);
+});
+
+const removeDevice=onDevices(async(request,env,user)=>{
+const d=await readJson(request,3000);
+if(!d||typeof d.endpoint!=='string')return fail(400,'badData');
+await pushDb.remove(env,user.id,d.endpoint);
+return json({ok:true},200);
+});
+
 // لكل عمليات الرسائل: دخول + صداقة مقبولة
 function withFriend(work){
 return async(request,env)=>{
@@ -1527,6 +1681,7 @@ await messagesDb.send(env,me,other,text);
 await db.returnMessage(env,me,day);
 throw e;
 }
+waitUntil(push(request,env,me,other,'message',{text}));
 return json({ok:true},201);
 });
 
@@ -1856,6 +2011,7 @@ if(!friend||(await friendsDb.relation(env,me,friend)).state!=='friends')return f
 if(await serversDb.role(env,friend,id))return fail(409,'alreadyMember');
 if(await serversDb.isBanned(env,id,friend))return fail(403,'friendBanned');
 await serversDb.inviteFriend(env,id,me,friend);
+waitUntil(push(request,env,me,friend,'invite',{title:s.name}));
 return json({ok:true},201);
 });
 
@@ -2355,6 +2511,7 @@ const ROUTES={
 '/api/friends':{GET:getFriends,POST:changeFriend},
 '/api/friends/news':{GET:getNews},
 '/api/notices':{GET:getNotices,POST:seeNotices},
+'/api/push':{GET:pushKey,POST:addDevice,DELETE:removeDevice},
 '/api/messages':{GET:getMessages,POST:sendMessageTo},
 '/api/friends/status':{GET:friendStatus},
 '/api/users/search':{GET:searchUsers},
