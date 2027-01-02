@@ -290,7 +290,7 @@ try{
 const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value}));
 enter(d);
 $('eUsername').textContent=user;
-setUsernameDays(30);
+setUsernameDays(15);
 $('usernamePage').close();
 toast(t('security.usernameSaved'));
 }catch(err){
