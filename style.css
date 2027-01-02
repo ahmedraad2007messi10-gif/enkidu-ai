@@ -168,6 +168,7 @@ footer{flex:none;width:100%;max-width:760px;margin:auto;padding:6px 12px 10px}
 #authSubmit{width:100%;padding:13px;border-radius:16px;background:var(--fill);color:var(--on-fill);font-weight:600}
 #authMsg{color:var(--red);margin:12px 0;min-height:20px}
 #authSwitch{color:var(--brand);padding:8px}
+#authCancel{display:block;margin:4px auto 0;padding:10px;color:var(--soft)}
 
 /* الصفحات */
 .page{position:fixed;inset:0 0 var(--tabs);z-index:110;background:var(--bg);overflow-y:auto}
@@ -262,6 +263,17 @@ legend{padding:0 0 8px}
 .choice input{position:absolute;opacity:0}
 .choice b,.choice small{display:block;font-weight:400;line-height:1.5}
 .choice b{font-weight:600}
+#accounts{padding:4px 16px 20px}
+#accounts h2{margin:0;padding:0 0 8px;font-size:inherit;font-weight:600}
+.accountrow{display:flex;align-items:center;gap:10px;min-height:66px;padding:0 14px;border:1px solid transparent;border-radius:14px}
+.accountrow[aria-current]{border-color:var(--brand);background:var(--card)}
+.accountrow .author{flex:1;padding:10px 0;text-align:start;color:inherit}
+.accountrow .author:disabled{opacity:1;cursor:default}
+.accountrow small{color:var(--soft)}
+.accountrow>small{white-space:nowrap}
+.accountrow>.i{flex:none;color:var(--brand)}
+.accountrow .iconbtn{color:var(--soft)}
+#addAccount{margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px}
 .pcard{align-items:center;padding:8px 16px 28px}
 .pcard label{align-self:flex-start}
 .pcard small{text-align:center}

@@ -59,3 +59,7 @@ INSERT INTO content_reports (type, target_id, target_user_id, reason, reporter_i
 SELECT 'message', COALESCE(CAST(r.message_id AS TEXT), 'old-' || r.id), r.reported_id, r.reason, r.reporter_id, substr(r.message_text, 1, 300), r.created_at
 FROM server_reports r WHERE 1
 ON CONFLICT DO NOTHING;
+INSERT INTO content_reports (type, target_id, target_user_id, reason, reporter_id, preview, created_at)
+SELECT CASE WHEN r.story_type IN ('image', 'video') THEN 'media' ELSE 'story' END, r.story_id, r.reported_id, r.reason, r.reporter_id, r.story_type, r.created_at
+FROM story_reports r WHERE 1
+ON CONFLICT DO NOTHING;

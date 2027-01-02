@@ -20,6 +20,7 @@ const PREVIEW_MAX=300;
 const DEFAULT_RANK='عضو';
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
+const ACCOUNTS_MAX=5; // الحسابات المحفوظة على الجهاز الواحد
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
 const XP_PER_MESSAGE=10;
 const AVATAR_SIZE=256;
@@ -35,6 +36,7 @@ const MESSAGES_PAGE=50;
 const WORKS_KEPT=50;
 const WORKS_PER_DAY=200; // حماية من إغراق القاعدة، أعلى بكثير من حد رسائل المحادثة
 const STORIES_PER_DAY=10;
+const STORY_HIDE_REPORTS=3;
 const STORY_LIFE=24*3600*1000;
 const STORY_DRAFT_LIFE=15*60*1000; // مهلة إكمال رفع الصورة أو الفيديو
 const PART_MAX=1000000; // حروف base64 بالقطعة الواحدة، لأن صف D1 لا يتجاوز 2MB
@@ -199,23 +201,37 @@ function cookie(value,maxAge){
 return {'set-cookie':COOKIE+'='+value+'; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age='+maxAge};
 }
 
-async function sessionCookie(env,userId){
-const age=SESSION_DAYS*86400;
-const payload=b64(enc.encode(JSON.stringify({id:userId,exp:Date.now()+age*1000})));
+// الكوكي يحمل جلسة لكل حساب محفوظ على الجهاز، مفصولة بعلامة ~ والأولى هي الحساب المفتوح
+async function readSessions(request,env){
+const m=(request.headers.get('cookie')||'').match(new RegExp('(?:^|;\\s*)'+COOKIE+'=([\\w.~-]+)'));
+if(!m)return [];
+const key=await hmacKey(env);
+return Promise.all(m[1].split('~').slice(0,ACCOUNTS_MAX).map(async token=>{
+try{
+const [payload,sig]=token.split('.');
+if(!await crypto.subtle.verify('HMAC',key,unb64(sig),enc.encode(payload)))return null;
+const data=JSON.parse(new TextDecoder().decode(unb64(payload)));
+return data.exp>Date.now()?{token,id:data.id}:null;
+}catch(e){return null;}
+}));
+}
+
+function sessionsCookie(list){
+return list.length?cookie(list.map(s=>s.token).join('~'),SESSION_DAYS*86400):cookie('',0);
+}
+
+// يفتح الحساب ويُبقي الحسابات الأخرى المحفوظة. إذا زادت عن الحد يخرج الأقدم
+async function sessionCookie(request,env,userId){
+const payload=b64(enc.encode(JSON.stringify({id:userId,exp:Date.now()+SESSION_DAYS*86400*1000})));
 const sig=b64(await crypto.subtle.sign('HMAC',await hmacKey(env),enc.encode(payload)));
-return cookie(payload+'.'+sig,age);
+const others=(await readSessions(request,env)).filter(s=>s&&s.id!==userId);
+return sessionsCookie([{token:payload+'.'+sig},...others].slice(0,ACCOUNTS_MAX));
 }
 
 async function sessionUser(request,env){
-const m=(request.headers.get('cookie')||'').match(new RegExp('(?:^|;\\s*)'+COOKIE+'=([\\w-]+)\\.([\\w-]+)'));
-if(!m)return null;
-let data;
-try{
-if(!await crypto.subtle.verify('HMAC',await hmacKey(env),unb64(m[2]),enc.encode(m[1])))return null;
-data=JSON.parse(new TextDecoder().decode(unb64(m[1])));
-}catch(e){return null;}
-if(!(data.exp>Date.now()))return null;
-const user=await db.userById(env,data.id);
+const [open]=await readSessions(request,env);
+if(!open)return null;
+const user=await db.userById(env,open.id);
 // كل مسار يحتاج دخولاً يمر من هنا، فالمحظور يتوقف في كل التطبيق. الرد يلتقطه fetch في آخر الملف
 if(user&&user.banned)throw bannedFail(user.ban_reason);
 return user;
@@ -358,7 +374,7 @@ if(!user)return fail(409,'usernameTaken');
 if(rules.accounts_per_ip)try{
 if(await limitsDb.take(env,bucket,24*60*MINUTE)>rules.accounts_per_ip)await addAlert(env,user.id,'medium',crowd);
 }catch(e){console.error(e);}
-return account(env,user,await sessionCookie(env,user.id));
+return account(env,user,await sessionCookie(request,env,user.id));
 }
 
 async function login(request,env){
@@ -376,7 +392,51 @@ if(await limitsDb.take(env,bucket,15*MINUTE)>=rules.login_fails)await addAlert(e
 return fail(401,'login');
 }
 if(user.banned)return bannedFail(user.ban_reason);
-return account(env,user,await sessionCookie(env,user.id));
+return account(env,user,await sessionCookie(request,env,user.id));
+}
+
+// يخرج من الحساب المفتوح فقط، وينتقل إلى الحساب المحفوظ التالي إن وجد
+async function logout(request,env){
+const rest=(await readSessions(request,env)).slice(1).filter(Boolean);
+let next=null;
+while(rest.length){
+next=await db.userById(env,rest[0].id);
+if(next&&!next.banned)break;
+next=null;
+rest.shift();
+}
+return json({ok:true,username:next&&next.username},200,sessionsCookie(rest));
+}
+
+/* تبديل الحسابات: لا يعمل إلا مع حساب سبق الدخول إليه بكلمة سره من نفس الجهاز */
+
+async function savedAccounts(request,env){
+const list=await Promise.all((await readSessions(request,env)).map(async s=>{
+const user=s&&await db.userById(env,s.id);
+return user&&{...s,user,profile:await db.profile(env,user.id)};
+}));
+return list[0]?list.filter(Boolean):null;
+}
+
+async function listAccounts(request,env){
+const list=await savedAccounts(request,env);
+if(!list)return fail(401,'signInFirst');
+return json({max:ACCOUNTS_MAX,accounts:list.map((a,i)=>({...personView(a.profile),username:a.user.username,current:i===0}))},200);
+}
+
+// POST يفتح الحساب، و DELETE يزيله من الجهاز
+async function changeAccount(request,env){
+const list=await savedAccounts(request,env);
+if(!list)return fail(401,'signInFirst');
+const id=publicIdFrom(request);
+const chosen=list.find(a=>a.profile.public_id===id);
+if(!chosen)return fail(404,'noAccount');
+const others=list.filter(a=>a!==chosen);
+// بدون رمز BANNED، لأن الحساب المفتوح نفسه ليس محظوراً ويبقى مفتوحاً
+if(request.method==='POST'&&chosen.user.banned)return chosen.user.ban_reason?fail(403,'accountBanned',{reason:chosen.user.ban_reason}):fail(403,'accountBannedPlain');
+if(request.method==='POST')return json({username:chosen.user.username},200,sessionsCookie([chosen,...others]));
+if(chosen===list[0])return fail(400,'badData'); // الحساب المفتوح يخرج من /api/logout
+return json({ok:true},200,sessionsCookie(others));
 }
 
 /* ---------- البروفايل ---------- */
@@ -771,7 +831,10 @@ return id&&await worksDb.remove(env,user.id,id)?json({ok:true},200):fail(404,'no
 الصورة والفيديو تبقى ready=0 ولا يراها أحد حتى تصل كل القطع.
 كل قراءة تشترط expires_at، فالمنتهي لا يظهر أبداً حتى قبل أن يُحذف */
 
-const STORY_VISIBLE=visible('s')+' AND s.ready=1 AND s.expires_at>?2'; // ?1 = المشاهد، ?2 = الآن
+// البلاغات في migrations/0009_story_reports.sql: القصة تختفي فوراً عمن أبلغ عنها، وعن الجميع (ما عدا صاحبها) بعد بلاغات STORY_HIDE_REPORTS أشخاص
+const STORY_ALLOWED=`(s.user_id=?1 OR (NOT EXISTS(SELECT 1 FROM story_reports r WHERE r.story_id=s.id AND r.reporter_id=?1)
+AND (SELECT COUNT(*) FROM story_reports r WHERE r.story_id=s.id)<${STORY_HIDE_REPORTS}))`;
+const STORY_VISIBLE=visible('s')+' AND '+STORY_ALLOWED+' AND s.ready=1 AND s.expires_at>?2'; // ?1 = المشاهد، ?2 = الآن
 
 const storiesDb={
 purge:env=>env.DB.prepare('DELETE FROM stories WHERE expires_at<=?1').bind(Date.now()).run(),
@@ -799,7 +862,7 @@ friends:async(env,me)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},s.id AS 
 EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?1) AS seen,
 EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=s.id AND l.user_id=?1) AS liked
 FROM friendships f JOIN profiles p ON p.user_id=CASE WHEN f.requester_id=?1 THEN f.addressee_id ELSE f.requester_id END
-LEFT JOIN stories s ON s.user_id=p.user_id AND s.ready=1 AND s.expires_at>?2
+LEFT JOIN stories s ON s.user_id=p.user_id AND s.ready=1 AND s.expires_at>?2 AND ${STORY_ALLOWED}
 WHERE f.status='accepted' AND (f.requester_id=?1 OR f.addressee_id=?1) ORDER BY s.created_at,s.id`).bind(me,Date.now()).all()).results,
 one:(env,viewer,id)=>env.DB.prepare('SELECT s.id,s.type,s.content,s.mime,s.parts FROM stories s WHERE s.id=?3 AND '+STORY_VISIBLE).bind(viewer,Date.now(),id).first(),
 // مشاهدة صاحب القصة لا تُحسب، وكل شخص يُحسب مرة واحدة بوقت أول مشاهدة
@@ -808,6 +871,14 @@ view:(env,viewer,id)=>env.DB.prepare('INSERT INTO story_views (story_id,user_id,
 like:(env,viewer,id)=>env.DB.batch([storiesDb.view(env,viewer,id),
 env.DB.prepare('INSERT INTO story_likes (story_id,user_id,created_at) SELECT s.id,?1,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,user_id) DO NOTHING').bind(viewer,Date.now(),id)]),
 unlike:(env,viewer,id)=>env.DB.prepare('DELETE FROM story_likes WHERE story_id=?1 AND user_id=?2').bind(id,viewer).run(),
+// سجل البلاغ يبقى بعد اختفاء القصة، حتى يُعرف من تتكرر عليه البلاغات
+// نسخة الإدارة تُكتب أولاً، لأن القصة تختفي عن المبلِّغ بعد تسجيل بلاغه في story_reports
+report:async(env,viewer,id,reason)=>(await env.DB.batch([
+env.DB.prepare(`INSERT INTO content_reports (type,target_id,target_user_id,reason,reporter_id,preview,created_at)
+SELECT CASE WHEN s.type IN ('image','video') THEN 'media' ELSE 'story' END,s.id,s.user_id,?4,?1,CASE s.type WHEN 'image' THEN 'صورة' WHEN 'video' THEN 'فيديو' ELSE substr(s.content,1,?5) END,?2
+FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND ${STORY_VISIBLE} ${REPORT_AGAIN}`).bind(viewer,Date.now(),id,reason,PREVIEW_MAX),
+env.DB.prepare('INSERT INTO story_reports (story_id,story_type,reporter_id,reported_id,reason,created_at) SELECT s.id,s.type,?1,s.user_id,?4,?2 FROM stories s WHERE s.id=?3 AND s.user_id<>?1 AND '+STORY_VISIBLE+' ON CONFLICT (story_id,reporter_id) DO NOTHING RETURNING id').bind(viewer,Date.now(),id,reason)
+]))[1].results.length>0,
 mine:(env,userId,id)=>env.DB.prepare('SELECT s.id FROM stories s WHERE s.id=?1 AND s.user_id=?2 AND s.ready=1 AND s.expires_at>?3').bind(id,userId,Date.now()).first(),
 viewers:async(env,id)=>(await env.DB.prepare(`SELECT ${PROFILE_COLUMNS},v.viewed_at,EXISTS(SELECT 1 FROM story_likes l WHERE l.story_id=v.story_id AND l.user_id=v.user_id) AS liked
 FROM story_views v JOIN profiles p ON p.user_id=v.user_id WHERE v.story_id=?1 ORDER BY v.viewed_at DESC LIMIT 500`).bind(id).all()).results
@@ -918,6 +989,18 @@ if(!user)return fail(401,'signInFirst');
 const id=publicIdFrom(request);
 if(id)await storiesDb.view(env,user.id,id).run();
 return json({ok:true},200);
+});
+
+const reportStory=story(async(request,env)=>{
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,10000);
+if(!d||typeof d.reason!=='string')return fail(400,'badData');
+const reason=oneLine(d.reason);
+const length=[...reason].length;
+if(length<3||length>300)return fail(400,'report');
+const id=publicIdFrom(request);
+return id&&await storiesDb.report(env,user.id,id,reason)?json({ok:true},201):fail(404,'noStory');
 });
 
 const likeStory=story(async(request,env)=>{
@@ -1972,7 +2055,8 @@ const ROUTES={
 '/api/warning':{POST:warningSeen},
 '/api/register':{POST:register},
 '/api/login':{POST:login},
-'/api/logout':{POST:()=>json({ok:true},200,cookie('',0))},
+'/api/logout':{POST:logout},
+'/api/accounts':{GET:listAccounts,POST:changeAccount,DELETE:changeAccount},
 '/api/chat':{POST:chat},
 '/api/profile':{GET:getProfile,POST:updateProfile},
 '/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
@@ -1989,6 +2073,7 @@ const ROUTES={
 '/api/story':{GET:getStory,DELETE:deleteStory},
 '/api/story/part':{GET:getStoryPart,POST:addStoryPart},
 '/api/story/view':{POST:viewStory},
+'/api/story/report':{POST:reportStory},
 '/api/story/like':{POST:likeStory,DELETE:likeStory},
 '/api/story/viewers':{GET:storyViewers},
 '/api/works':{GET:listWorks,POST:saveWork},
