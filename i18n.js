@@ -120,6 +120,12 @@ text:{
 'settings.darkHint':'خلفية سوداء ونص أبيض',
 'settings.language':'اللغة',
 'settings.savedNote':'يُحفظ اختيارك على هذا الجهاز فقط.',
+'accounts.title':'الحسابات',
+'accounts.add':'إضافة حساب آخر',
+'accounts.current':'الحساب الحالي',
+'accounts.remove':'إزالة {name} من هذا الجهاز',
+'accounts.confirmRemove':'هل تريد إزالة {name} من هذا الجهاز؟ لن يُحذف الحساب، وتستطيع إضافته من جديد بكلمة السر.',
+'accounts.busy':'انتظر حتى يكتمل رد المساعد',
 
 // الأصدقاء
 'friends.searchPlaceholder':'ابحث بالاسم أو الصق رابط حساب',
@@ -376,6 +382,7 @@ text:{
 'error.noProfile':'هذا الملف غير موجود',
 'error.noImage':'لا توجد صورة',
 'error.noPost':'هذا المنشور غير موجود أو غير متاح لك',
+'error.noAccount':'هذا الحساب لم يعد محفوظاً على هذا الجهاز',
 'error.notYourPost':'هذا المنشور غير موجود أو ليس لك',
 'error.postTitle':'يجب أن يكون العنوان من 3 إلى 60 حرفاً',
 'error.postDesc':'يجب ألا يتجاوز الوصف 200 حرف',
@@ -554,6 +561,12 @@ text:{
 'settings.darkHint':'Black background, white text',
 'settings.language':'Language',
 'settings.savedNote':'Your choice is saved on this device only.',
+'accounts.title':'Accounts',
+'accounts.add':'Add another account',
+'accounts.current':'Current account',
+'accounts.remove':'Remove {name} from this device',
+'accounts.confirmRemove':'Remove {name} from this device? The account will not be deleted, and you can add it again with its password.',
+'accounts.busy':'Wait until the assistant finishes replying',
 
 // Friends
 'friends.searchPlaceholder':'Name or profile link',
@@ -810,6 +823,7 @@ text:{
 'error.noProfile':'This profile does not exist',
 'error.noImage':'No image found',
 'error.noPost':'This post does not exist or is not available to you',
+'error.noAccount':'This account is no longer saved on this device',
 'error.notYourPost':'This post does not exist or is not yours',
 'error.postTitle':'The title must be 3 to 60 characters',
 'error.postDesc':'The description must be 200 characters or fewer',

@@ -4,6 +4,7 @@ const BASE='https://generativelanguage.googleapis.com/v1beta/models/';
 const FREE_DAILY_LIMIT=50; // عدد الرسائل اليومية للحساب المجاني
 const SESSION_DAYS=30;
 const COOKIE='enkidu_session';
+const ACCOUNTS_MAX=5; // الحسابات المحفوظة على الجهاز الواحد
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
 const XP_PER_MESSAGE=10;
 const AVATAR_SIZE=256;
@@ -175,23 +176,36 @@ function cookie(value,maxAge){
 return {'set-cookie':COOKIE+'='+value+'; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age='+maxAge};
 }
 
-async function sessionCookie(env,userId){
-const age=SESSION_DAYS*86400;
-const payload=b64(enc.encode(JSON.stringify({id:userId,exp:Date.now()+age*1000})));
+// الكوكي يحمل جلسة لكل حساب محفوظ على الجهاز، مفصولة بعلامة ~ والأولى هي الحساب المفتوح
+async function readSessions(request,env){
+const m=(request.headers.get('cookie')||'').match(new RegExp('(?:^|;\\s*)'+COOKIE+'=([\\w.~-]+)'));
+if(!m)return [];
+const key=await hmacKey(env);
+return Promise.all(m[1].split('~').slice(0,ACCOUNTS_MAX).map(async token=>{
+try{
+const [payload,sig]=token.split('.');
+if(!await crypto.subtle.verify('HMAC',key,unb64(sig),enc.encode(payload)))return null;
+const data=JSON.parse(new TextDecoder().decode(unb64(payload)));
+return data.exp>Date.now()?{token,id:data.id}:null;
+}catch(e){return null;}
+}));
+}
+
+function sessionsCookie(list){
+return list.length?cookie(list.map(s=>s.token).join('~'),SESSION_DAYS*86400):cookie('',0);
+}
+
+// يفتح الحساب ويُبقي الحسابات الأخرى المحفوظة. إذا زادت عن الحد يخرج الأقدم
+async function sessionCookie(request,env,userId){
+const payload=b64(enc.encode(JSON.stringify({id:userId,exp:Date.now()+SESSION_DAYS*86400*1000})));
 const sig=b64(await crypto.subtle.sign('HMAC',await hmacKey(env),enc.encode(payload)));
-return cookie(payload+'.'+sig,age);
+const others=(await readSessions(request,env)).filter(s=>s&&s.id!==userId);
+return sessionsCookie([{token:payload+'.'+sig},...others].slice(0,ACCOUNTS_MAX));
 }
 
 async function sessionUser(request,env){
-const m=(request.headers.get('cookie')||'').match(new RegExp('(?:^|;\\s*)'+COOKIE+'=([\\w-]+)\\.([\\w-]+)'));
-if(!m)return null;
-let data;
-try{
-if(!await crypto.subtle.verify('HMAC',await hmacKey(env),unb64(m[2]),enc.encode(m[1])))return null;
-data=JSON.parse(new TextDecoder().decode(unb64(m[1])));
-}catch(e){return null;}
-if(!(data.exp>Date.now()))return null;
-return db.userById(env,data.id);
+const [open]=await readSessions(request,env);
+return open?db.userById(env,open.id):null;
 }
 
 /* ---------- الحسابات ---------- */
@@ -223,7 +237,7 @@ if(c.password.length<8||c.password.length>128)return fail(400,'password');
 const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
 const user=await db.createUser(env,c.username,await hashPassword(c.password,salt),salt);
 if(!user)return fail(409,'usernameTaken');
-return account(env,user,await sessionCookie(env,user.id));
+return account(env,user,await sessionCookie(request,env,user.id));
 }
 
 async function login(request,env){
@@ -231,7 +245,44 @@ const c=await readCredentials(request);
 if(!c)return fail(400,'badData');
 const user=c.password.length<=128?await db.userByName(env,c.username):null;
 if(!user||!sameText(await hashPassword(c.password,user.salt),user.pass_hash))return fail(401,'login');
-return account(env,user,await sessionCookie(env,user.id));
+return account(env,user,await sessionCookie(request,env,user.id));
+}
+
+// يخرج من الحساب المفتوح فقط، وينتقل إلى الحساب المحفوظ التالي إن وجد
+async function logout(request,env){
+const rest=(await readSessions(request,env)).slice(1).filter(Boolean);
+let next=null;
+while(rest.length&&!(next=await db.userById(env,rest[0].id)))rest.shift();
+return json({ok:true,username:next&&next.username},200,sessionsCookie(rest));
+}
+
+/* تبديل الحسابات: لا يعمل إلا مع حساب سبق الدخول إليه بكلمة سره من نفس الجهاز */
+
+async function savedAccounts(request,env){
+const list=await Promise.all((await readSessions(request,env)).map(async s=>{
+const user=s&&await db.userById(env,s.id);
+return user&&{...s,user,profile:await db.profile(env,user.id)};
+}));
+return list[0]?list.filter(Boolean):null;
+}
+
+async function listAccounts(request,env){
+const list=await savedAccounts(request,env);
+if(!list)return fail(401,'signInFirst');
+return json({max:ACCOUNTS_MAX,accounts:list.map((a,i)=>({...personView(a.profile),username:a.user.username,current:i===0}))},200);
+}
+
+// POST يفتح الحساب، و DELETE يزيله من الجهاز
+async function changeAccount(request,env){
+const list=await savedAccounts(request,env);
+if(!list)return fail(401,'signInFirst');
+const id=publicIdFrom(request);
+const chosen=list.find(a=>a.profile.public_id===id);
+if(!chosen)return fail(404,'noAccount');
+const others=list.filter(a=>a!==chosen);
+if(request.method==='POST')return json({username:chosen.user.username},200,sessionsCookie([chosen,...others]));
+if(chosen===list[0])return fail(400,'badData'); // الحساب المفتوح يخرج من /api/logout
+return json({ok:true},200,sessionsCookie(others));
 }
 
 /* ---------- البروفايل ---------- */
@@ -1545,7 +1596,8 @@ const ROUTES={
 '/api/me':{GET:me},
 '/api/register':{POST:register},
 '/api/login':{POST:login},
-'/api/logout':{POST:()=>json({ok:true},200,cookie('',0))},
+'/api/logout':{POST:logout},
+'/api/accounts':{GET:listAccounts,POST:changeAccount,DELETE:changeAccount},
 '/api/chat':{POST:chat},
 '/api/profile':{GET:getProfile,POST:updateProfile},
 '/api/profile/avatar':{POST:uploadAvatar,DELETE:deleteAvatar},
