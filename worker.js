@@ -23,6 +23,9 @@ const DAY=24*60*MINUTE;
 const NAME_DAYS=7; // المدة بين كل تغيير لاسم العرض والذي بعده
 const USERNAME_DAYS=15;
 const PASSWORD_TRIES=5; // محاولات كلمة السر الحالية خلال 15 دقيقة
+const RECOVERY_TRIES=10; // محاولات رمز الاسترجاع من نفس الشبكة خلال 15 دقيقة
+const CODE_LETTERS='0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // 32 رمزاً، بدون I وL وO وU لأنها تتشابه
+const CODE_LENGTH=20; // 100 بت، فلا يمكن تخمينه
 const COOKIE='enkidu_session';
 const ACCOUNTS_MAX=5; // الحسابات المحفوظة على الجهاز الواحد
 const PBKDF2_ITERATIONS=100000; // الحد الأقصى المسموح في Cloudflare Workers
@@ -79,7 +82,8 @@ profiles: التفاصيل في migrations/0001_profiles.sql
 posts, likes, comments: التفاصيل في migrations/0002_posts.sql
 content_reports (كل البلاغات), alerts, settings, admin_log, rate_limits: التفاصيل في migrations/0010_admin.sql
 covers: التفاصيل في migrations/0003_covers.sql
-account_changes (آخر تغيير للاسم وكلمة السر): التفاصيل في migrations/0011_account_changes.sql */
+account_changes (آخر تغيير للاسم وكلمة السر): التفاصيل في migrations/0011_account_changes.sql
+recovery_codes (بصمة رمز الاسترجاع، لا الرمز نفسه): التفاصيل في migrations/0012_recovery_codes.sql */
 
 const verifiedOf=alias=>'(SELECT u.verified FROM users u WHERE u.id='+alias+'.user_id) AS verified';
 // جدول profiles يجب أن يحمل الاسم p في كل استعلام يستخدمها
@@ -109,6 +113,8 @@ const FAMILY_MAX=40;
 
 const REPORT_AGAIN="ON CONFLICT (type,target_id,reporter_id) DO UPDATE SET reason=excluded.reason,created_at=excluded.created_at,status='open'";
 
+const noTable=(e,name)=>String(e).includes('no such table: '+name);
+
 const db={
 // يرجع null إذا كان الاسم محجوزاً
 createUser:(env,username,hash,salt)=>env.DB.prepare('INSERT INTO users (username,pass_hash,salt,created_at) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?1) RETURNING '+USER_COLUMNS).bind(username,hash,salt,Date.now()).first(),
@@ -122,35 +128,51 @@ try{
 user=await env.DB.prepare('SELECT '+USER_COLUMNS+',(SELECT password_at FROM account_changes WHERE user_id=users.id) AS password_at FROM users WHERE id=?1').bind(s.id).first();
 }catch(e){
 // قبل إنشاء الجدول لا توجد كلمة سر متغيّرة، فلا نوقف الدخول
-if(!String(e).includes('no such table: account_changes'))throw e;
+if(!noTable(e,'account_changes'))throw e;
 return db.userById(env,s.id);
 }
 return user&&s.issued>=(user.password_at||0)?user:null;
 },
 changes:async(env,id)=>await env.DB.prepare('SELECT name_at,username_at FROM account_changes WHERE user_id=?1').bind(id).first()||{},
 // التغييران التاليان يحجزان الموعد ويغيّران الاسم معاً، ويرجعان false إذا لم تنته المدة (أو كان اسم المستخدم محجوزاً)
+// الاسم أولاً ثم الموعد، فالطلب المتزامن الثاني يجد الموعد محجوزاً حتى لو وصل في نفس الميلي ثانية
 rename:async(env,id,name,bio)=>{
 const now=Date.now();
 const r=await env.DB.batch([
+env.DB.prepare('UPDATE profiles SET display_name=?2,bio=?3 WHERE user_id=?1 AND NOT EXISTS (SELECT 1 FROM account_changes WHERE user_id=?1 AND name_at>?4)').bind(id,name,bio,now-NAME_DAYS*DAY),
 env.DB.prepare(`INSERT INTO account_changes (user_id,name_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET name_at=excluded.name_at
-WHERE account_changes.name_at IS NULL OR account_changes.name_at<=?3`).bind(id,now,now-NAME_DAYS*DAY),
-env.DB.prepare('UPDATE profiles SET display_name=?2,bio=?3 WHERE user_id=?1 AND (SELECT name_at FROM account_changes WHERE user_id=?1)=?4').bind(id,name,bio,now)
+WHERE account_changes.name_at IS NULL OR account_changes.name_at<=?3`).bind(id,now,now-NAME_DAYS*DAY)
 ]);
-return r[1].meta.changes>0;
+return r[0].meta.changes>0;
 },
 changeUsername:async(env,id,username)=>{
 const now=Date.now();
 const r=await env.DB.batch([
-env.DB.prepare(`INSERT INTO account_changes (user_id,username_at) SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=?4) ON CONFLICT (user_id) DO UPDATE SET username_at=excluded.username_at
-WHERE account_changes.username_at IS NULL OR account_changes.username_at<=?3`).bind(id,now,now-USERNAME_DAYS*DAY,username),
-env.DB.prepare('UPDATE users SET username=?2 WHERE id=?1 AND (SELECT username_at FROM account_changes WHERE user_id=?1)=?3 AND NOT EXISTS (SELECT 1 FROM users WHERE username=?2)').bind(id,username,now)
+env.DB.prepare(`UPDATE users SET username=?2 WHERE id=?1 AND NOT EXISTS (SELECT 1 FROM users WHERE username=?2)
+AND NOT EXISTS (SELECT 1 FROM account_changes WHERE user_id=?1 AND username_at>?3)`).bind(id,username,now-USERNAME_DAYS*DAY),
+env.DB.prepare(`INSERT INTO account_changes (user_id,username_at) SELECT id,?3 FROM users WHERE id=?1 AND username=?2 ON CONFLICT (user_id) DO UPDATE SET username_at=excluded.username_at
+WHERE account_changes.username_at IS NULL OR account_changes.username_at<=?4`).bind(id,username,now,now-USERNAME_DAYS*DAY)
 ]);
-return r[1].meta.changes>0;
+return r[0].meta.changes>0;
 },
-changePassword:(env,id,hash,salt)=>env.DB.batch([
+passwordSteps:(env,id,hash,salt)=>[
 env.DB.prepare('UPDATE users SET pass_hash=?2,salt=?3 WHERE id=?1').bind(id,hash,salt),
 env.DB.prepare('INSERT INTO account_changes (user_id,password_at) VALUES (?1,?2) ON CONFLICT (user_id) DO UPDATE SET password_at=excluded.password_at').bind(id,Date.now())
-]),
+],
+saveCode:(env,id,hash)=>env.DB.prepare('INSERT INTO recovery_codes (user_id,code_hash,created_at) VALUES (?1,?2,?3) ON CONFLICT (user_id) DO UPDATE SET code_hash=excluded.code_hash,created_at=excluded.created_at').bind(id,hash,Date.now()),
+hasCode:async(env,id)=>!!await env.DB.prepare('SELECT 1 FROM recovery_codes WHERE user_id=?1').bind(id).first(),
+userByCode:(env,username,hash)=>env.DB.prepare('SELECT '+USER_COLUMNS+' FROM users WHERE username=?1 AND id=(SELECT user_id FROM recovery_codes WHERE code_hash=?2 AND user_id=users.id)').bind(username,hash).first(),
+// يستبدل الرمز ويغيّر كلمة السر معاً، ويرجع false إذا سبق استخدام الرمز
+recover:async(env,id,oldCode,newCode,hash,salt)=>{
+const swapped='EXISTS (SELECT 1 FROM recovery_codes WHERE user_id=?1 AND code_hash=?3)';
+const now=Date.now();
+const r=await env.DB.batch([
+env.DB.prepare('UPDATE recovery_codes SET code_hash=?3,created_at=?4 WHERE user_id=?1 AND code_hash=?2').bind(id,oldCode,newCode,now),
+env.DB.prepare('UPDATE users SET pass_hash=?2,salt=?4 WHERE id=?1 AND '+swapped).bind(id,hash,newCode,salt),
+env.DB.prepare('INSERT INTO account_changes (user_id,password_at) SELECT ?1,?2 WHERE '+swapped+' ON CONFLICT (user_id) DO UPDATE SET password_at=excluded.password_at').bind(id,now,newCode)
+]);
+return r[0].meta.changes>0;
+},
 usedOn:async(env,id,day)=>{
 const r=await env.DB.prepare('SELECT count FROM usage WHERE user_id=?1 AND day=?2').bind(id,day).first();
 return r?r.count:0;
@@ -395,14 +417,14 @@ return {username:cleanUsername(d.username),password:d.password};
 }catch(e){return null;}
 }
 
-async function account(env,user,headers){
+async function account(env,user,headers,more){
 const limit=dailyLimit((await loadSettings(env)).plans,user);
 const used=await db.usedOn(env,user.id,today());
 let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile,...more},200,headers);
 }
 
 async function register(request,env){
@@ -423,7 +445,11 @@ if(!user)return fail(409,'usernameTaken');
 if(rules.accounts_per_ip)try{
 if(await limitsDb.take(env,bucket,24*60*MINUTE)>rules.accounts_per_ip)await addAlert(env,user.id,'medium',crowd);
 }catch(e){console.error(e);}
-return account(env,user,await sessionCookie(request,env,user.id));
+let recovery_code=null;
+try{
+recovery_code=await withNewCode(env,user.id,[]);
+}catch(e){console.error(e);} // الحساب أُنشئ، ويمكن إنشاء الرمز لاحقاً من الإعدادات
+return account(env,user,await sessionCookie(request,env,user.id),{recovery_code});
 }
 
 async function login(request,env){
@@ -457,6 +483,62 @@ rest.shift();
 return json({ok:true,username:next&&next.username},200,sessionsCookie(rest));
 }
 
+/* رمز الاسترجاع: يظهر للمستخدم مرة واحدة، والقاعدة تحفظ بصمته فقط. SHA-256 تكفي لأن الرمز عشوائي وطويل */
+
+function newCode(){
+return [...crypto.getRandomValues(new Uint8Array(CODE_LENGTH))].map(n=>CODE_LETTERS[n%32]).join('');
+}
+
+const showCode=code=>code.match(/.{5}/g).join('-');
+
+// يقبل الرمز كما يكتبه الناس: بأحرف صغيرة أو فراغات أو أرقام عربية أو بأحرف متشابهة
+function cleanCode(s){
+return s.replace(/[٠-٩]/g,d=>d.charCodeAt(0)-0x660).toUpperCase().replace(/[^A-Z0-9]/g,'').replace(/[IL]/g,'1').replace(/O/g,'0');
+}
+
+async function codeHash(code){return b64(await crypto.subtle.digest('SHA-256',enc.encode('recovery:'+code)));}
+
+// ينفّذ الخطوات مع رمز جديد بعملية واحدة ويرجع الرمز، أو null إذا لم يُنشأ جدول الرموز بعد
+async function withNewCode(env,userId,steps){
+const code=newCode();
+try{
+await env.DB.batch([...steps,db.saveCode(env,userId,await codeHash(code))]);
+return showCode(code);
+}catch(e){
+if(!noTable(e,'recovery_codes'))throw e;
+if(steps.length)await env.DB.batch(steps);
+return null;
+}
+}
+
+// رمز جديد من الإعدادات، والقديم يتوقف
+async function renewCode(request,env){
+const user=await sessionUser(request,env);
+if(!user)return fail(401,'signInFirst');
+const d=await readJson(request,2000);
+if(!d||typeof d.password!=='string')return fail(400,'badData');
+const wrong=await checkPassword(env,user.id,d.password);
+if(wrong)return wrong;
+const recovery_code=await withNewCode(env,user.id,[]);
+return recovery_code?json({recovery_code},200):fail(500,'server');
+}
+
+// كلمة سر جديدة بدون القديمة. الرد نفسه للاسم الخاطئ والرمز الخاطئ، حتى لا يكشف أسماء المستخدمين
+async function recover(request,env){
+const d=await readJson(request,2000);
+if(!d||typeof d.username!=='string'||typeof d.code!=='string'||typeof d.next!=='string')return fail(400,'badData');
+if(!goodPassword(d.next))return fail(400,'password');
+if(!await limitsDb.take(env,'recover:'+clientIp(request),15*MINUTE,RECOVERY_TRIES))return fail(429,'passwordBlocked');
+const old=await codeHash(cleanCode(d.code));
+const user=await db.userByCode(env,cleanUsername(d.username),old);
+if(!user)return fail(400,'recovery');
+if(user.banned)return bannedFail(user.ban_reason);
+const code=newCode();
+const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
+if(!await db.recover(env,user.id,old,await codeHash(code),await hashPassword(d.next,salt),salt))return fail(400,'recovery');
+return account(env,user,await sessionCookie(request,env,user.id),{recovery_code:showCode(code)});
+}
+
 /* تغيير اسم المستخدم، وكلمة السر التي تطلب كلمة السر الحالية حتى لا يكفي هاتف مفتوح لسرقة الحساب */
 
 // الأيام الباقية حتى يُسمح بالتغيير، و 0 إذا كان مسموحاً الآن
@@ -468,7 +550,9 @@ async function accountInfo(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
 const c=await db.changes(env,user.id);
-return json({username:user.username,name_days:daysLeft(c.name_at,NAME_DAYS),username_days:daysLeft(c.username_at,USERNAME_DAYS)},200);
+let has_code=false;
+try{has_code=await db.hasCode(env,user.id);}catch(e){console.error(e);}
+return json({username:user.username,has_code,name_days:daysLeft(c.name_at,NAME_DAYS),username_days:daysLeft(c.username_at,USERNAME_DAYS)},200);
 }
 
 // يرجع رد الخطأ، أو null إذا كانت كلمة السر صحيحة. الخطأ 400 وليس 401 لأن الجلسة نفسها سليمة
@@ -500,6 +584,7 @@ return account(env,{...user,username});
 }
 
 // يُخرج الحساب من كل الأجهزة الأخرى، ويبقى مفتوحاً على هذا الجهاز
+// ويستبدل رمز الاسترجاع، لأن من عرف كلمة السر القديمة قد يكون أنشأ لنفسه رمزاً
 async function changePassword(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
@@ -510,8 +595,8 @@ if(d.next===d.password)return fail(400,'samePassword');
 const wrong=await checkPassword(env,user.id,d.password);
 if(wrong)return wrong;
 const salt=b64(crypto.getRandomValues(new Uint8Array(16)));
-await db.changePassword(env,user.id,await hashPassword(d.next,salt),salt);
-return json({ok:true},200,await sessionCookie(request,env,user.id));
+const recovery_code=await withNewCode(env,user.id,db.passwordSteps(env,user.id,await hashPassword(d.next,salt),salt));
+return json({ok:true,recovery_code},200,await sessionCookie(request,env,user.id));
 }
 
 /* تبديل الحسابات: لا يعمل إلا مع حساب سبق الدخول إليه بكلمة سره من نفس الجهاز */
@@ -2169,6 +2254,8 @@ const ROUTES={
 '/api/account':{GET:accountInfo},
 '/api/account/username':{POST:changeUsername},
 '/api/account/password':{POST:changePassword},
+'/api/account/recovery':{POST:renewCode},
+'/api/recover':{POST:recover},
 '/api/accounts':{GET:listAccounts,POST:changeAccount,DELETE:changeAccount},
 '/api/chat':{POST:chat},
 '/api/profile':{GET:getProfile,POST:updateProfile},

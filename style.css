@@ -168,6 +168,9 @@ footer{flex:none;width:100%;max-width:760px;margin:auto;padding:6px 12px 10px}
 #authSubmit{width:100%;padding:13px;border-radius:16px;background:var(--fill);color:var(--on-fill);font-weight:600}
 #authMsg{color:var(--red);margin:12px 0;min-height:20px}
 #authSwitch{color:var(--brand);padding:8px}
+#authForgot{display:block;width:100%;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:16px}
+#authForgot b,#authForgot small{display:block;line-height:1.6}
+#authForgot small{color:var(--brand)}
 #authCancel{display:block;margin:4px auto 0;padding:10px;color:var(--soft)}
 
 /* الصفحات */
@@ -539,11 +542,13 @@ legend{padding:0 0 8px}
 .workcard .who a{color:var(--brand)}
 #channelText{flex:1;min-width:0;height:44px;padding:9px 16px;border:0;border-radius:22px;background:var(--card);resize:none}
 #picker{width:100%;max-width:560px;max-height:80dvh;margin:auto auto 0;padding:0 0 20px;border:0;border-top:1px solid var(--line);border-radius:26px 26px 0 0;background:var(--card);color:var(--ink);overflow-y:auto}
-#warning{width:calc(100% - 32px);max-width:420px;margin:auto;padding:20px;border:1px solid var(--line);border-radius:22px;background:var(--card);color:var(--ink)}
-#warning::backdrop{background:var(--scrim)}
-#warning h2{margin:0;font-size:19px}
-#warning p{margin:10px 0 18px;max-height:50dvh;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-#warning .primary{width:100%}
+#warning,#codePage{width:calc(100% - 32px);max-width:420px;margin:auto;padding:20px;border:1px solid var(--line);border-radius:22px;background:var(--card);color:var(--ink)}
+#warning::backdrop,#codePage::backdrop{background:var(--scrim)}
+#warning h2,#codePage h2{margin:0;font-size:19px}
+#warning p,#codePage p{margin:10px 0 18px;max-height:50dvh;overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#warning .primary,#codePage .primary{width:100%}
+#codeValue{display:block;margin-bottom:14px;padding:16px 8px;border:1px dashed var(--brand);border-radius:14px;background:var(--bg);font:600 18px/1.8 ui-monospace,Menlo,Consolas,monospace;text-align:center;user-select:all}
+#codeCopy{margin-bottom:10px}
 #picker[open]{animation:rise .22s ease-out}
 #picker::backdrop{background:var(--scrim)}
 #picker .sheethead h2{min-width:0;overflow-wrap:anywhere}
