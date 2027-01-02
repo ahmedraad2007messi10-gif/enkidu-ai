@@ -79,8 +79,32 @@ const e=d&&d.error;
 return e&&typeof e.key==='string'&&i18n.has(e.key)?fault(e.key,e.params,{status}):fault('error.unknown',{status},{status});
 }
 
+// تغيّر اسم المستخدم (هنا أو من جهاز آخر): المحادثات محفوظة على الجهاز باسم الحساب، فننقلها إلى الاسم الجديد
+function followRename(account){
+const id=account.profile&&account.profile.public_id;
+if(!id)return false;
+const key='enkidu-name:'+id;
+const old=localStorage.getItem(key);
+if(old===account.username)return false;
+try{localStorage.setItem(key,account.username);}catch(e){return false;}
+if(!old)return false;
+let moved=false;
+for(const prefix of ['enkidu-chats:','enkidu-last-server:']){
+const value=localStorage.getItem(prefix+old);
+if(value===null||localStorage.getItem(prefix+account.username)!==null)continue;
+localStorage.removeItem(prefix+old); // أولاً، حتى تتسع الذاكرة للنسخة الجديدة
+try{
+localStorage.setItem(prefix+account.username,value);
+moved=true;
+}catch(e){
+localStorage.setItem(prefix+old,value);
+}
+}
+return moved;
+}
+
 function enter(account){
-if(account.username!==user){
+if(followRename(account)||account.username!==user){
 user=account.username;
 localStorage.setItem(USER_KEY,user);
 input.value='';
@@ -230,6 +254,67 @@ if(confirm(t('accounts.confirmRemove',{name:a.username})))change('DELETE',()=>lo
 }));
 return row;
 }
+
+/* تغيير اسم المستخدم وكلمة السر */
+
+async function loadSecurity(ticket){
+$('security').hidden=!user;
+if(!user)return;
+$('passwordUser').value=user;
+for(const form of [$('usernameForm'),$('passwordForm')]){
+form.reset();
+form.querySelector('.pagemsg').textContent='';
+form.parentElement.open=false;
+}
+drawUsernameHint(0);
+try{
+const d=await profileApi('/api/account');
+if(ticket===profileRequest)drawUsernameHint(d.username_days);
+}catch(e){} // السيرفر يفحص المدة عند الحفظ أيضاً
+}
+
+function drawUsernameHint(days){
+$('usernameHint').textContent=days?t('error.usernameWait',{n:days}):t('security.usernameHint');
+$('usernameForm').querySelectorAll('input,button').forEach(e=>{e.disabled=days>0;});
+}
+
+function securityForm(form,send){
+form.addEventListener('submit',async e=>{
+e.preventDefault();
+const msg=form.querySelector('.pagemsg');
+const button=form.querySelector('button');
+if(button.disabled)return;
+if(busy){msg.textContent=t('accounts.busy');return;}
+button.disabled=true;
+msg.textContent=t('common.saving');
+try{
+const done=await send();
+button.disabled=false;
+form.reset();
+msg.textContent=done();
+}catch(e){
+button.disabled=false;
+msg.textContent=e.message;
+}
+});
+}
+
+securityForm($('usernameForm'),async()=>{
+const d=await profileApi('/api/account/username',sendJson({username:$('newUsername').value,password:$('usernamePass').value}));
+return ()=>{
+enter(d);
+$('passwordUser').value=user;
+loadAccounts(profileRequest);
+drawUsernameHint(30);
+return t('security.usernameSaved',{name:d.username});
+};
+});
+
+securityForm($('passwordForm'),async()=>{
+if($('newPass').value!==$('newPass2').value)throw fault('security.mismatch');
+await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value}));
+return ()=>t('security.passwordSaved');
+});
 
 $('addAccount').onclick=()=>{
 if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
@@ -443,6 +528,22 @@ $('eName').value=profile.display_name||'';
 $('eBio').value=profile.bio;
 $('profileView').hidden=true;
 $('profileForm').hidden=false;
+loadNameHint(profileRequest);
+}
+
+// يقفل حقل الاسم إذا لم تنته مدة الانتظار، وتبقى النبذة والصور قابلة للتعديل
+async function loadNameHint(ticket){
+const draw=days=>{
+$('eName').readOnly=days>0;
+$('eNameHint').textContent=days?t('error.displayNameWait',{n:days}):t('profile.nameHint');
+};
+draw(0);
+try{
+const d=await profileApi('/api/account');
+if(ticket!==profileRequest||!d.name_days)return;
+$('eName').value=profile.display_name||'';
+draw(d.name_days);
+}catch(e){} // السيرفر يفحص المدة عند الحفظ أيضاً
 }
 
 function closeProfile(){
@@ -484,6 +585,7 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 loadAccounts(ticket);
+loadSecurity(ticket);
 }
 $('dm').hidden=!dm;
 if(friends||dm){
@@ -546,7 +648,10 @@ setLevel($('accountLevel').dataset.level);
 $('searchResults').replaceChildren();
 $('friendLists').replaceChildren();
 $('friendsMsg').textContent='';
-if(!$('settings').hidden)loadAccounts(profileRequest);
+if(!$('settings').hidden){
+loadAccounts(profileRequest);
+loadSecurity(profileRequest);
+}
 // الرد الذي يُكتب الآن ليس محفوظاً بعد، فنعيده كما هو
 const live=busy&&messages.lastChild;
 render();
