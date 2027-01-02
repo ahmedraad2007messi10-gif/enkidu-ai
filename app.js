@@ -37,6 +37,7 @@ $('authMsg').textContent=msg||'';
 $('auth').hidden=false;
 if(location.hash==='#profile')closeProfile();
 clearFriends();
+clearServers();
 toggleDrawer(false);
 }
 
@@ -46,6 +47,8 @@ showAuth(msg);
 closePublish();
 closeStoryNew();
 closeStory();
+closeServerForm();
+hideServerPages();
 $('library').hidden=$('settings').hidden=$('profile').hidden=$('posts').hidden=$('friends').hidden=$('dm').hidden=true;
 }
 
@@ -85,6 +88,7 @@ render();
 }
 setProfile(account.profile);
 setNews(account.news);
+setInvites(account.invites);
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 }
@@ -262,6 +266,7 @@ profile=p||null;
 if(p&&changed&&location.hash==='#posts')loadStories(profileRequest);
 $('accountName').textContent=(p&&p.display_name)||user;
 drawAvatar($('accountAvatar'),p);
+drawUserBar();
 setLevel(p&&p.level);
 }
 
@@ -315,7 +320,7 @@ history.replaceState(null,'',location.pathname);
 openFromLink();
 }
 
-// #profile = ملفي، و #settings = الإعدادات، و #library = مكتبة أعمالي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد
+// #profile = ملفي، و #settings = الإعدادات، و #library = مكتبة أعمالي، و #friends = الأصدقاء ومحادثاتهم، و #chat/xxxx = محادثة صديق، و #u/xxxx = الصفحة العامة لأي مستخدم، و #posts = المنشورات، و #post/xxxx = منشور واحد، و #servers و #server/xxxx و #members/xxxx و #channel/xxxx و #invite/رمز = السيرفرات
 async function openFromLink(){
 const ticket=++profileRequest;
 const other=location.hash.match(/^#u\/([0-9a-f]{16})$/);
@@ -324,11 +329,13 @@ closePlayer();
 closePublish();
 closeStoryNew();
 closeStory();
+closeServerForm();
 openPosts(ticket);
+const inServers=openServers(ticket);
 const friends=location.hash==='#friends';
 const dm=location.hash.match(/^#chat\/([0-9a-f]{16})$/);
 const settings=location.hash==='#settings';
-const tab=own||settings||location.hash==='#library'?'profile':friends||dm?'friends':other||/^#post/.test(location.hash)?'posts':'chat';
+const tab=own||settings||location.hash==='#library'?'profile':friends||dm?'friends':inServers?'servers':other||/^#post/.test(location.hash)?'posts':'chat';
 document.querySelectorAll('#tabs a').forEach(a=>{
 if(a.dataset.tab===tab)a.setAttribute('aria-current','page');
 else a.removeAttribute('aria-current');
@@ -646,7 +653,11 @@ setNews(d.incoming.length+d.friends.filter(p=>p.last&&p.last.unread).length);
 d.friends.sort((a,b)=>(b.last?b.last.created_at:0)-(a.last?a.last.created_at:0));
 const parts=[];
 if(d.incoming.length)parts.push(friendSection(t('friends.incoming'),d.incoming,p=>personRow(p,[[t('friends.accept'),'accept','yes'],[t('friends.reject'),'reject']])));
-if(d.friends.length)parts.push(friendSection(t('friends.mine'),d.friends,threadRow));
+if(d.friends.length)parts.push(friendSection(t('friends.mine'),d.friends,p=>{
+const row=el('div','threadrow');
+row.append(threadRow(p),iconButton('servers',t('server.inviteFriend',{name:nameOf(p)}),()=>openInviteFriend(p)));
+return row;
+}));
 if(d.outgoing.length)parts.push(friendSection(t('friends.outgoing'),d.outgoing,p=>personRow(p,[[t('friends.cancel'),'cancel']])));
 if(!d.friends.length){
 const e=el('div','empty');
@@ -904,7 +915,10 @@ async function refreshNews(){
 if(!user||document.hidden||!$('auth').hidden)return;
 try{
 const r=await fetch('/api/friends/news');
-if(r.ok)setNews((await r.json()).news);
+if(!r.ok)return;
+const d=await r.json();
+setNews(d.news);
+setInvites(d.invites);
 }catch(e){}
 }
 
@@ -1014,7 +1028,7 @@ return works.get(id);
 
 function drawPreview(box,work){
 let inner;
-if(work.type==='markdown'){
+if(work.type==='markdown'&&!work.framed){
 inner=el('div','paper msg');
 inner.dir='auto';
 inner.innerHTML=md(work.content.slice(0,1500));
@@ -1024,7 +1038,7 @@ return;
 }else{
 inner=document.createElement('iframe');
 inner.setAttribute('sandbox','');
-inner.srcdoc=frameDoc(work)+(work.type==='svg'?'<style>svg{transform:scale(1.01)}</style>':''); // يخفي خط التقريب عند الحافة
+inner.srcdoc=(work.type==='markdown'?textDoc(work.content.slice(0,1500),PAPER):frameDoc(work))+(work.type==='svg'?'<style>svg{transform:scale(1.01)}</style>':''); // يخفي خط التقريب عند الحافة
 }
 const scale=box.clientWidth/PREVIEW_WIDTH;
 inner.style.width=PREVIEW_WIDTH+'px';
@@ -1066,17 +1080,17 @@ return s;
 }
 
 // صورة العمل وفوقها زر التشغيل
-function media(type,title,load){
+function media(type,title,load,failed=e=>{$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}){
 const box=el('div','media');
 box.appendChild(preview(load));
 const b=el('button','cover');
 b.type='button';
-b.setAttribute('aria-label',t('posts.playWork',{title}));
+b.setAttribute('aria-label',t(type==='markdown'?'posts.readWork':'posts.playWork',{title}));
 const pill=el('span','playpill');
-pill.append(icon('play'),t('posts.play'));
+pill.append(...type==='markdown'?[icon('markdown'),t('posts.read')]:[icon('play'),t('posts.play')]);
 b.appendChild(pill);
 b.onclick=async()=>{
-try{openPlayer({...await load(),title});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
+try{openPlayer({...await load(),title});}catch(e){failed(e);}
 };
 box.appendChild(b);
 return box;
@@ -1197,7 +1211,12 @@ edit.onclick=async()=>{
 try{remix({...p,...await postWork(p.id)});}catch(e){$('postsMsg').textContent=e.message;$('posts').scrollTop=0;}
 };
 const capsule=el('div','capsule');
-capsule.append(like,talk,share);
+const toChannel=el('button','act');
+toChannel.setAttribute('aria-label',t('share.button'));
+toChannel.appendChild(icon('servers'));
+toChannel.hidden=!canShare(p);
+toChannel.onclick=()=>openShare({post_id:p.id});
+capsule.append(like,talk,share,toChannel);
 const dock=el('div','dock');
 dock.append(capsule,edit);
 foot.replaceChildren(fillAuthor(el('a','author'),p.author,p.created_at),dock);
@@ -1366,6 +1385,7 @@ $('postChain').replaceChildren(chain(d.posts,at,i=>{location.hash='#post/'+d.pos
 }).catch(()=>{});
 $('postDelete').hidden=!p.mine;
 $('postShare').hidden=p.visibility!=='public'; // رابط العمل المخفي لا يفتح عند غير صاحبه
+$('postChannel').hidden=!canShare(p);
 $('postReport').hidden=p.mine;
 $('reportForm').hidden=true;
 $('reportForm').reset();
@@ -1397,6 +1417,7 @@ return {method:'POST',headers:{'content-type':'application/json'},body:JSON.stri
 $('postBack').onclick=()=>{location.hash=backTo;};
 $('postTalk').onclick=()=>$('commentText').focus();
 $('postShare').onclick=()=>shareLink('#post/'+post.id,post.title);
+$('postChannel').onclick=()=>openShare({post_id:post.id});
 $('postEdit').onclick=()=>remix(post);
 $('reportForm').querySelectorAll('.chips button').forEach(b=>{b.onclick=()=>{$('reportReason').value=b.textContent;};});
 $('postReport').onclick=()=>{$('reportForm').hidden=!$('reportForm').hidden;};
@@ -1430,6 +1451,7 @@ showComments();
 لا تضف أي صلاحية إلى sandbox، خصوصاً allow-same-origin: بدونها لا يصل العمل للحساب ولا لـ localStorage.
 وسياسة CSP تمنعه أيضاً من الاتصال بأي موقع أو تحميل أي شيء خارجي. */
 const WORK_HEAD='<!DOCTYPE html><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; media-src data: blob:; font-src data:; form-action \'none\'; base-uri \'none\'"><meta name="viewport" content="width=device-width, initial-scale=1">';
+const PAPER=['#f6f3ec','#26232e']; // ورقة المستندات: الخلفية والنص
 const SVG_STYLE='<style>html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#fff}svg{width:100%;height:100%}</style>';
 
 // النص أيضاً يُعرض داخل الإطار المعزول: بالقصة بلون حجر صاحبه، وبالمكتبة كورقة
@@ -1446,7 +1468,7 @@ const frame=document.createElement('iframe');
 frame.setAttribute('sandbox','allow-scripts');
 frame.referrerPolicy='no-referrer';
 frame.title=t('player.frame');
-frame.srcdoc=work.type==='markdown'?textDoc(work.content,['#f6f3ec','#26232e']):frameDoc(work);
+frame.srcdoc=work.type==='markdown'?textDoc(work.content,PAPER):frameDoc(work);
 frame.onload=()=>frame.focus();
 $('playerTitle').textContent=work.title||typeName(work.type);
 $('stage').replaceChildren(frame);
@@ -1606,7 +1628,7 @@ del.disabled=false;
 $('libraryMsg').textContent=e.message;
 }
 };
-info.append(text,del);
+info.append(text,iconButton('servers',t('share.button'),()=>openShare({work_id:x.id})),del);
 card.append(shot,info);
 return card;
 }));
@@ -2146,6 +2168,872 @@ if(e.key==='ArrowLeft')moveStory(i18n.rtl?1:-1);
 if(e.key==='ArrowRight')moveStory(i18n.rtl?-1:1);
 });
 
+/* ---------- السيرفرات والقنوات ----------
+الأزرار هنا للعرض فقط: السيرفر يتحقق من العضوية والدور في كل طلب.
+كل نص يكتبه المستخدمون يُعرض بـ textContent، ولا يُستخدم innerHTML في هذا القسم. */
+
+const SERVER_PAGES=['servers','members','channel']; // صفحة servers فيها لوحتان: hubHome وserver
+const isMod=role=>role==='owner'||role==='mod';
+let hubServers=null; // سيرفراتي في الشريط الجانبي. null = تحتاج تحميلاً
+let lastChannel=''; // آخر قناة فتحتها، تظهر مميزة في القائمة
+let serversCode=null; // رمز الدعوة في الرابط المفتوح
+
+function hideServerPages(){SERVER_PAGES.forEach(id=>{$(id).hidden=true;});}
+
+function setInvites(n){
+for(const id of ['serverBadge','railBadge']){
+$(id).textContent=n>99?'99+':n||'';
+$(id).hidden=!n;
+}
+}
+
+// يمسح بيانات الحساب السابق من الصفحة
+function clearServers(){
+setInvites(0);
+clearChannel();
+closePicker();
+hubServers=null;
+lastChannel='';
+$('userBarMe').replaceChildren();
+for(const id of ['railServers','serverLists','serverBody','memberLists'])$(id).replaceChildren();
+}
+
+function openServers(ticket){
+const m=location.hash.match(/^#(?:(servers)|(server|members|channel)\/([0-9a-f]{16})|(invite)\/([\w-]{32}))$/);
+const page=m&&(m[1]||m[2]||'server');
+clearChannel();
+closePicker();
+const hub=page==='servers'||page==='server';
+SERVER_PAGES.forEach(id=>{$(id).hidden=id==='servers'?!hub:id!==page;});
+$('hubHome').hidden=page!=='servers';
+$('server').hidden=page!=='server';
+if(!m)return false;
+if(!user){hideServerPages();showAuth();return true;}
+toggleDrawer(false);
+serversCode=m[5]||null;
+if(hub)drawHub(m[3]||'',ticket);
+if(page==='servers')loadServers(ticket);
+else if(page==='server')loadServer(m[3],ticket);
+else if(page==='members')loadMembers(m[3],ticket);
+else openChannel(m[3],ticket);
+return true;
+}
+
+function iconButton(name,label,work){
+const b=el('button','iconbtn');
+b.type='button';
+b.setAttribute('aria-label',label);
+b.appendChild(icon(name));
+b.onclick=work;
+return b;
+}
+
+function serverIcon(s,cls=''){
+const e=el('span','avatar round '+cls);
+drawServerIcon(e,s.icon,s.name);
+return e;
+}
+
+function drawServerIcon(e,src,name){
+if(!src){e.textContent=[...name||'؟'][0].toUpperCase();return;}
+const img=document.createElement('img');
+img.src=src;
+img.alt='';
+e.replaceChildren(img);
+}
+
+function autoText(tag,cls,text){
+const e=el(tag,cls,text);
+e.dir='auto';
+return e;
+}
+
+/* القائمة السفلية: لاختيار القناة، وخيارات الرسائل والأعضاء، والنماذج القصيرة */
+
+let pickerTicket=0;
+
+function openPicker(title,...content){
+pickerTicket++;
+$('pickerTitle').textContent=title;
+$('pickerMsg').textContent='';
+$('pickerBody').replaceChildren(...content);
+if(!$('picker').open)$('picker').showModal();
+return pickerTicket;
+}
+
+function closePicker(){
+pickerTicket++;
+if($('picker').open)$('picker').close();
+}
+
+$('picker').addEventListener('close',()=>{pickerTicket++;});
+$('picker').addEventListener('click',e=>{if(e.target===$('picker'))closePicker();});
+
+// ينفّذ عملية من القائمة ويغلقها إذا نجحت، ويعرض الخطأ داخلها إذا فشلت
+async function pickerDo(work,done){
+const ticket=pickerTicket,buttons=[...$('pickerBody').querySelectorAll('button')];
+if(buttons.some(b=>b.disabled))return;
+buttons.forEach(b=>{b.disabled=true;});
+$('pickerMsg').textContent='';
+try{
+const d=await work();
+if(ticket===pickerTicket)closePicker();
+if(done)done(d);
+}catch(e){
+if(ticket===pickerTicket)$('pickerMsg').textContent=e.message;
+}
+buttons.forEach(b=>{b.disabled=false;});
+}
+
+function pickerRow(text,lead,work,cls=''){
+const b=el('button','row '+cls);
+b.type='button';
+b.append(lead,autoText('b','',text));
+b.onclick=work;
+return b;
+}
+
+// sections تُعطى للقناة فقط: تضيف اختيار القسم، وsection هو القسم الحالي
+function nameForm(title,label,value,save,done,{sections,section,more=[]}={}){
+const form=el('form','fields');
+const name=el('input');
+name.type='text';
+name.dir='auto';
+name.minLength=2;
+name.maxLength=30;
+name.required=true;
+name.autocomplete='off';
+name.value=value;
+name.setAttribute('aria-label',label);
+name.placeholder=label;
+const ok=el('button','primary',t('common.save'));
+form.append(name);
+let pick=null;
+if(sections&&sections.length){
+pick=el('select');
+pick.setAttribute('aria-label',t('section.pick'));
+pick.append(...[{id:'',name:t('section.none')},...sections].map(x=>{
+const o=autoText('option','',x.name);
+o.value=x.id;
+return o;
+}));
+pick.value=section||'';
+form.append(pick);
+}
+form.append(ok);
+form.onsubmit=e=>{e.preventDefault();pickerDo(()=>save(name.value,pick&&pick.value||null),done);};
+openPicker(title,form,...more);
+name.focus();
+}
+
+/* صفحة السيرفرات */
+
+// يُخزَّن آخر سيرفر مفتوح، فيعيدك إليه تبويب "السيرفرات" مباشرة
+function lastServerKey(){return 'enkidu-last-server:'+user;}
+
+document.querySelector('#tabs [data-tab=servers]').addEventListener('click',e=>{
+const last=user&&localStorage.getItem(lastServerKey());
+if(!last)return;
+e.preventDefault();
+location.hash='#server/'+last;
+});
+
+function drawRail(current){
+$('railServers').replaceChildren(...(hubServers||[]).map(s=>{
+const a=el('a','railitem');
+a.href='#server/'+s.id;
+a.setAttribute('aria-label',s.name);
+a.title=s.name;
+if(s.id===current)a.setAttribute('aria-current','page');
+a.append(serverIcon(s));
+return a;
+}));
+if(location.hash==='#servers')$('railHome').setAttribute('aria-current','page');
+else $('railHome').removeAttribute('aria-current');
+}
+
+function drawUserBar(){
+if(profile)$('userBarMe').replaceChildren(...personLink(profile,'').childNodes);
+}
+
+async function drawHub(current,ticket){
+drawUserBar();
+drawRail(current);
+if(hubServers||location.hash==='#servers')return; // الصفحة الرئيسية تحمّل القائمة بنفسها
+try{
+const d=await profileApi('/api/servers');
+hubServers=d.servers;
+setInvites(d.invites.length);
+if(ticket===profileRequest)drawRail(current);
+}catch(e){} // لوحة السيرفر تعرض الخطأ
+}
+
+function serverRow(s,line,actions){
+const row=el('div','person');
+const a=el('a','author');
+a.href='#server/'+s.id;
+const who=el('span','who');
+who.append(autoText('b','',s.name),autoText('small','',line));
+a.append(serverIcon(s),who);
+row.append(a,...actions);
+return row;
+}
+
+// زر صغير يقفل نفسه أثناء الطلب ويعرض الخطأ في الصفحة
+function actionButton(text,cls,msg,work){
+const b=el('button',cls,text);
+b.type='button';
+b.onclick=async()=>{
+b.disabled=true;
+msg.textContent='';
+try{await work();}catch(e){msg.textContent=e.message;}
+b.disabled=false;
+};
+return b;
+}
+
+function section(title,...content){
+const box=el('section');
+box.append(el('h2','',title),...content);
+return box;
+}
+
+async function joinServer(s,code){
+await profileApi('/api/server/join',sendJson({id:s.id,code}));
+hubServers=null;
+toast(t('server.joined'));
+refreshNews();
+if(location.hash==='#server/'+s.id)openFromLink();
+else location.hash='#server/'+s.id;
+}
+
+async function loadServers(ticket){
+const box=$('serverLists'),msg=$('serversMsg');
+msg.textContent='';
+if(!box.firstChild)box.replaceChildren(el('p','pagemsg',t('common.loading')));
+try{
+const d=await profileApi('/api/servers');
+if(ticket!==profileRequest)return;
+hubServers=d.servers;
+drawRail('');
+setInvites(d.invites.length);
+const parts=[];
+if(d.invites.length)parts.push(section(t('server.invites'),...d.invites.map(s=>serverRow(s,t('server.invitedBy',{name:nameOf({display_name:s.inviter})}),[
+actionButton(t('server.join'),'yes',msg,()=>joinServer(s)),
+actionButton(t('friends.reject'),'',msg,async()=>{
+await profileApi('/api/server/invite/friend?id='+s.id,{method:'DELETE'});
+if(ticket===profileRequest)await loadServers(ticket);
+})]))));
+if(!d.servers.length){
+const e=el('div','empty');
+const b=el('button','primary',t('server.create'));
+b.type='button';
+b.onclick=()=>openServerForm();
+e.append(icon('servers'),el('p','',t('server.empty')),b);
+parts.push(e);
+}else if(!d.invites.length&&!d.open.length)parts.push(el('p','pagemsg',t('rail.nothing')));
+if(d.open.length)parts.push(section(t('server.open'),...d.open.map(s=>serverRow(s,t('server.members',{n:s.members}),[actionButton(t('server.join'),'',msg,()=>joinServer(s))]))));
+box.replaceChildren(...parts);
+}catch(e){
+if(ticket===profileRequest)box.replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+$('serverAdd').onclick=()=>openServerForm();
+
+/* صفحة سيرفر واحد: القنوات للعضو، وبطاقة التعريف مع زر الانضمام لغيره */
+
+function serverCard(s){
+const head=el('div','serverhead');
+head.append(serverIcon(s,'big'),autoText('strong','',s.name),el('small','',t('visibility.'+s.visibility)+' · '+t('server.members',{n:s.members})));
+if(s.description)head.append(autoText('p','',s.description));
+return head;
+}
+
+async function loadServer(id,ticket){
+const box=$('serverBody'),msg=$('serverMsg'),code=serversCode;
+box.replaceChildren();
+$('serverHead').hidden=$('serverTools').hidden=true;
+$('channelSearch').value='';
+msg.textContent=t('common.loading');
+let s;
+try{
+s=await profileApi('/api/server?'+(code?'code='+code:'id='+id));
+}catch(e){
+if(ticket!==profileRequest)return;
+msg.textContent=e.message;
+// طُردت أو حُذف السيرفر: لا نعيد فتحه، ونحدّث الشريط
+if(e.status===403||e.status===404){
+if(localStorage.getItem(lastServerKey())===id)localStorage.removeItem(lastServerKey());
+hubServers=null;
+drawHub('',ticket);
+}
+return;
+}
+if(ticket!==profileRequest)return;
+msg.textContent='';
+if(!s.role){
+const head=serverCard(s),row=el('div','prow');
+row.append(actionButton(t('server.join'),'primary',msg,()=>joinServer(s,code)));
+head.append(row);
+box.replaceChildren(head);
+return;
+}
+localStorage.setItem(lastServerKey(),s.id);
+drawRail(s.id);
+const reload=()=>{if(ticket===profileRequest)loadServer(s.id,ticket);};
+const invite=()=>shareLink('#invite/'+s.invite,s.name);
+$('serverTitle').textContent=s.name;
+$('serverHead').hidden=$('serverTools').hidden=false;
+$('serverHead').onclick=()=>openServerMenu(s,invite,reload);
+$('serverInvite').hidden=!s.invite;
+$('serverInvite').onclick=invite;
+const draw=()=>drawChannels(s,$('channelSearch').value,reload);
+$('channelSearch').oninput=draw;
+draw();
+}
+
+// قائمة السيرفر: تُفتح من اسمه بالأعلى
+function openServerMenu(s,invite,reload){
+const go=(key,name,work,cls)=>pickerRow(t(key),icon(name),work,cls);
+const rows=[go('server.membersTitle','friends',()=>{location.hash='#members/'+s.id;})];
+if(s.invite)rows.push(go('server.invite','invite',()=>{closePicker();invite();}));
+if(isMod(s.role))rows.push(go('channel.add','hash',()=>addChannel(s,null,reload)),
+go('section.add','plus',()=>nameForm(t('section.add'),t('section.name'),'',name=>profileApi('/api/server/sections?id='+s.id,sendJson({name})),reload)));
+if(s.role==='owner')rows.push(go('server.settings','gear',()=>{closePicker();openServerForm(s);}));
+else rows.push(go('server.leave','x',()=>{
+if(confirm(t('server.confirmLeave')))pickerDo(()=>profileApi('/api/server/leave?id='+s.id,{method:'POST'}),()=>{
+localStorage.removeItem(lastServerKey());
+hubServers=null;
+location.hash='#servers';
+});
+},'danger'));
+openPicker(s.name,serverCard(s),...rows);
+}
+
+function addChannel(s,section,reload){
+nameForm(t('channel.add'),t('channel.name'),'',(name,section)=>profileApi('/api/server/channels?id='+s.id,sendJson({name,section})),reload,{sections:s.sections,section});
+}
+
+/* القنوات داخل أقسامها. القنوات بدون قسم تظهر أولاً. الأقسام المطوية محفوظة على الجهاز */
+
+const CLOSED_KEY='enkidu-closed-sections';
+
+function closedSections(){
+try{return new Set(JSON.parse(localStorage.getItem(CLOSED_KEY)||'[]'));}catch(e){return new Set();}
+}
+
+function drawChannels(s,search,reload){
+const text=search.trim().toLowerCase(),mod=isMod(s.role),closed=closedSections();
+const shown=s.channels.filter(c=>c.name.toLowerCase().includes(text));
+const row=c=>{
+const line=el('div','channelrow'+(c.id===lastChannel?' current':''));
+const a=el('a');
+a.href='#channel/'+c.id;
+a.append(icon('hash'),autoText('b','',c.name));
+line.append(a);
+if(mod)line.append(iconButton('edit',t('channel.edit',{name:c.name}),()=>{
+const del=el('button','secondary danger',t('channel.delete'));
+del.type='button';
+del.onclick=()=>{if(confirm(t('channel.confirmDelete')))pickerDo(()=>profileApi('/api/channel?id='+c.id,{method:'DELETE'}),reload);};
+nameForm(t('channel.edit',{name:c.name}),t('channel.name'),c.name,(name,section)=>profileApi('/api/channel?id='+c.id,sendJson({name,section})),reload,{sections:s.sections,section:c.section,more:[del]});
+}));
+return line;
+};
+const parts=shown.filter(c=>!c.section).map(row);
+for(const x of s.sections){
+const list=shown.filter(c=>c.section===x.id);
+if(text&&!list.length)continue;
+const box=el('section'),head=el('div','sectionhead'),body=el('div');
+const toggle=el('button');
+toggle.type='button';
+toggle.append(autoText('b','',x.name),icon('down'));
+const show=open=>{body.hidden=!open;toggle.setAttribute('aria-expanded',open);};
+show(!!text||!closed.has(x.id)); // نتائج البحث تظهر حتى لو كان القسم مطوياً
+toggle.onclick=()=>{
+const now=closedSections();
+if(body.hidden)now.delete(x.id);else now.add(x.id);
+localStorage.setItem(CLOSED_KEY,JSON.stringify([...now]));
+show(body.hidden);
+};
+head.append(toggle);
+if(mod){
+head.append(iconButton('edit',t('channel.edit',{name:x.name}),()=>{
+const url='/api/server/section?id='+s.id+'&section='+x.id;
+const del=el('button','secondary danger',t('section.delete'));
+del.type='button';
+del.onclick=()=>{if(confirm(t('section.confirmDelete')))pickerDo(()=>profileApi(url,{method:'DELETE'}),reload);};
+nameForm(t('channel.edit',{name:x.name}),t('section.name'),x.name,name=>profileApi(url,sendJson({name})),reload,{more:[del]});
+}),iconButton('plus',t('section.addChannel',{name:x.name}),()=>addChannel(s,x.id,reload)));
+}
+body.append(...list.map(row));
+box.append(head,body);
+parts.push(box);
+}
+if(!shown.length&&(text||!s.sections.length))parts.push(el('p','pagemsg',t(text?'rail.noResults':'channel.none')));
+$('serverBody').replaceChildren(...parts);
+}
+
+/* إنشاء سيرفر أو الانضمام برابط، ونفس النموذج لتعديل السيرفر */
+
+let editing=null;
+let serverImage; // undefined = بدون تغيير، null = حذف، وإلا الصورة الجديدة
+let serverImageUrl='';
+
+function openServerForm(s=null){
+editing=s;
+setServerImage(undefined);
+$('joinForm').reset();
+$('serverForm').reset();
+$('joinMsg').textContent=$('serverFormMsg').textContent='';
+$('serverNewTitle').textContent=t(s?'server.settings':'server.new');
+$('serverSubmit').textContent=t(s?'common.save':'server.create');
+$('joinForm').hidden=$('serverForm').querySelector('h2').hidden=!!s;
+$('serverOwner').hidden=!s;
+if(s){
+$('serverName').value=s.name;
+$('serverDesc').value=s.description;
+$('serverForm').elements.visibility.value=s.visibility;
+}
+drawFormIcon();
+$('serverNew').hidden=false;
+$('serverNew').scrollTop=0;
+}
+
+function closeServerForm(){
+editing=null;
+setServerImage(undefined);
+$('serverNew').hidden=true;
+}
+
+function setServerImage(image){
+if(serverImageUrl)URL.revokeObjectURL(serverImageUrl);
+serverImage=image;
+serverImageUrl=image?URL.createObjectURL(image):'';
+}
+
+function drawFormIcon(){
+const src=serverImage===undefined?editing&&editing.icon:serverImageUrl;
+drawServerIcon($('serverIcon'),src,$('serverName').value.trim());
+$('removeServerIcon').hidden=!src;
+}
+
+$('serverName').oninput=drawFormIcon;
+$('pickServerIcon').onclick=()=>$('serverIconFile').click();
+$('removeServerIcon').onclick=()=>{setServerImage(editing&&editing.icon?null:undefined);drawFormIcon();};
+$('serverIconFile').onchange=async e=>{
+const file=e.target.files[0],target=editing;
+e.target.value='';
+if(!file)return;
+$('serverFormMsg').textContent='';
+try{
+const image=await shrinkImage(file,256,256,100*1024);
+if($('serverNew').hidden||editing!==target)return;
+setServerImage(image);
+drawFormIcon();
+}catch(err){$('serverFormMsg').textContent=err.message;}
+};
+
+$('joinForm').addEventListener('submit',e=>{
+e.preventDefault();
+const m=$('joinLink').value.trim().match(/(?:#invite\/|^)([\w-]{32})$/);
+if(!m){$('joinMsg').textContent=t('server.badLink');return;}
+closeServerForm();
+if(location.hash==='#invite/'+m[1])openFromLink();
+else location.hash='#invite/'+m[1];
+});
+
+// يقفل أزرار النموذج أثناء العملية، ويعرض الخطأ إذا بقي مفتوحاً
+async function serverFormDo(work){
+const buttons=[...$('serverForm').querySelectorAll('button')],ticket=profileRequest,msg=$('serverFormMsg');
+if(buttons.some(b=>b.disabled))return;
+buttons.forEach(b=>{b.disabled=true;});
+msg.textContent=t('common.saving');
+try{
+await work(()=>ticket===profileRequest&&!$('serverNew').hidden);
+}catch(e){
+msg.textContent=e.message;
+}
+buttons.forEach(b=>{b.disabled=false;});
+}
+
+function saveServerImage(id,image){
+return image===undefined?null:profileApi('/api/server/icon?id='+id,image?{method:'POST',headers:{'content-type':'image/jpeg'},body:image}:{method:'DELETE'});
+}
+
+$('serverForm').addEventListener('submit',e=>{
+e.preventDefault();
+const s=editing,image=serverImage;
+const data={name:$('serverName').value,description:$('serverDesc').value,visibility:$('serverForm').elements.visibility.value};
+serverFormDo(async open=>{
+if(s){
+await profileApi('/api/server?id='+s.id,sendJson(data));
+await saveServerImage(s.id,image);
+hubServers=null;
+if(open())openFromLink();
+return;
+}
+const {id}=await profileApi('/api/servers',sendJson(data));
+hubServers=null;
+// السيرفر أُنشئ فعلاً، فخلل الصورة لا يعيد المستخدم للنموذج حتى لا ينشئه مرتين
+try{await saveServerImage(id,image);}catch(err){toast(t('server.iconFailed'));}
+if(open())location.hash='#server/'+id;
+});
+});
+
+$('renewInvite').onclick=()=>{
+const s=editing;
+if(confirm(t('server.confirmRenew')))serverFormDo(async open=>{
+const d=await profileApi('/api/server/invite?id='+s.id,{method:'POST'});
+s.invite=d.invite;
+if(open())$('serverFormMsg').textContent=t('server.renewed');
+});
+};
+
+$('deleteServer').onclick=()=>{
+const s=editing;
+if(confirm(t('server.confirmDelete')))serverFormDo(async open=>{
+await profileApi('/api/server?id='+s.id,{method:'DELETE'});
+localStorage.removeItem(lastServerKey());
+hubServers=null;
+if(open())location.hash='#servers';
+});
+};
+
+/* الأعضاء والمحظورون */
+
+// خيارات الإدارة على شخص. يرجع [] إذا لا يحق لي شيء
+function memberRows(server,p,myRole,done){
+if(p.me||p.role==='owner'||!isMod(myRole))return [];
+const act=(action,question,cls)=>pickerRow(t('member.'+action),icon(action==='promote'?'check':'x'),()=>{
+if(question&&!confirm(t(question,{name:nameOf(p)})))return;
+pickerDo(()=>profileApi('/api/server/members?id='+server,sendJson({user:p.public_id,action})),()=>{toast(t('member.done'));done();});
+},cls);
+const rows=[];
+if(myRole==='owner'&&p.role)rows.push(act(p.role==='mod'?'demote':'promote'));
+if(p.role)rows.push(act('kick','member.confirmKick','danger'));
+rows.push(act('ban','member.confirmBan','danger'));
+return rows;
+}
+
+async function loadMembers(id,ticket){
+const box=$('memberLists'),msg=$('membersMsg');
+$('membersBack').href='#server/'+id;
+box.replaceChildren();
+msg.textContent=t('common.loading');
+let d;
+try{
+d=await profileApi('/api/server/members?id='+id);
+}catch(e){
+if(ticket===profileRequest)msg.textContent=e.message;
+return;
+}
+if(ticket!==profileRequest)return;
+msg.textContent='';
+const reload=()=>{if(ticket===profileRequest)loadMembers(id,ticket);};
+const list=d.members.map(p=>{
+const row=el('div','person');
+const link=personLink(p,'author');
+if(p.role!=='member')link.lastChild.lastChild.after(el('span','role',t('role.'+p.role)));
+row.append(link);
+if(memberRows(id,p,d.role,reload).length)row.append(iconButton('more',t('member.actions',{name:nameOf(p)}),()=>openPicker(nameOf(p),...memberRows(id,p,d.role,reload))));
+return row;
+});
+box.append(...list);
+if(d.bans.length)box.append(section(t('member.banned'),...d.bans.map(p=>{
+const row=el('div','person');
+row.append(personLink(p,'author'),actionButton(t('member.unban'),'',msg,async()=>{
+await profileApi('/api/server/members?id='+id,sendJson({user:p.public_id,action:'unban'}));
+reload();
+}));
+return row;
+})));
+}
+
+// دعوة صديق من قائمة الأصدقاء
+async function openInviteFriend(p){
+const ticket=openPicker(t('server.inviteFriend',{name:nameOf(p)}),el('p','pagemsg',t('common.loading')));
+try{
+const list=(await profileApi('/api/servers')).servers.filter(s=>s.can_invite);
+if(ticket!==pickerTicket)return;
+$('pickerBody').replaceChildren(...list.length?list.map(s=>pickerRow(s.name,serverIcon(s),()=>
+pickerDo(()=>profileApi('/api/server/invite/friend?id='+s.id,sendJson({user:p.public_id})),()=>toast(t('server.invited'))))):[el('p','pagemsg',t('server.noInvitable'))]);
+}catch(e){
+if(ticket===pickerTicket)$('pickerBody').replaceChildren(el('p','pagemsg',e.message));
+}
+}
+
+/* مشاركة عمل بقناة: السيرفر ثم القناة. what إما {post_id} أو {work_id} */
+
+// منشور غيري غير العام لا يُشارك، حتى لا يراه من لم يختره صاحبه
+function canShare(p){return p.mine||p.visibility==='public';}
+
+async function openShare(what){
+if(!user){askLogin(t('error.signInFirst'));return;}
+let ticket=openPicker(t('share.server'),el('p','pagemsg',t('common.loading')));
+const failed=e=>{if(ticket===pickerTicket)$('pickerBody').replaceChildren(el('p','pagemsg',e.message));};
+const choose=async s=>{
+ticket=openPicker(t('share.channel',{name:s.name}),el('p','pagemsg',t('common.loading')));
+try{
+const d=await profileApi('/api/server?id='+s.id);
+if(ticket!==pickerTicket)return;
+$('pickerBody').replaceChildren(...d.channels.length?d.channels.map(c=>pickerRow(c.name,icon('hash'),()=>
+pickerDo(()=>profileApi('/api/channel/works?id='+c.id,sendJson(what)),()=>toast(t('share.done'))))):[el('p','pagemsg',t('channel.none'))]);
+}catch(e){failed(e);}
+};
+try{
+const list=(await profileApi('/api/servers')).servers;
+if(ticket!==pickerTicket)return;
+if(list.length){
+$('pickerBody').replaceChildren(...list.map(s=>pickerRow(s.name,serverIcon(s),()=>choose(s))));
+return;
+}
+const go=el('a','primary',t('share.goServers'));
+go.href='#servers';
+$('pickerBody').replaceChildren(el('p','pagemsg',t('share.noServers')),go);
+}catch(e){failed(e);}
+}
+
+/* القناة: آخر 50 رسالة، ثم يسأل عن الجديد كل 3 ثوانٍ ما دامت مفتوحة أمام المستخدم */
+
+const CHANNEL_POLL=3000;
+let channel=null;
+
+function clearChannel(){
+if(channel)clearTimeout(channel.timer);
+channel=null;
+$('channelList').replaceChildren();
+$('channelName').replaceChildren();
+$('channelMsg').textContent='';
+$('channelForm').reset();
+$('channelForm').hidden=true;
+}
+
+function channelOpen(talk){return channel===talk&&talk.ticket===profileRequest;}
+
+async function openChannel(id,ticket){
+lastChannel=id;
+const talk=channel={id,ticket,last:null,lastId:0,firstId:0,removals:0,role:'',server:'',timer:0,loading:null,works:new Map()};
+$('channelBack').href='#servers';
+$('channelMsg').textContent=t('common.loading');
+try{
+await resetChannel(talk);
+if(!channelOpen(talk))return;
+$('channelMsg').textContent='';
+$('channelForm').hidden=false;
+$('channel').scrollTop=$('channel').scrollHeight;
+pollChannel(talk);
+}catch(e){
+if(channelOpen(talk))$('channelMsg').textContent=e.message;
+}
+}
+
+// يجلب آخر الرسائل ويرسم القناة من جديد: عند الفتح، وعند حذف رسالة
+async function resetChannel(talk){
+const d=await profileApi('/api/channel/messages?id='+talk.id);
+if(!channelOpen(talk))return;
+Object.assign(talk,{role:d.channel.role,server:d.channel.server_id,removals:d.removals,last:null,lastId:0,firstId:0});
+$('channelBack').href='#server/'+talk.server;
+$('channelName').replaceChildren(autoText('b','',d.channel.name),autoText('small','',d.channel.server_name));
+const page=$('channel'),fromEnd=page.scrollHeight-page.scrollTop;
+const empty=el('p','pagemsg',t('dm.empty'));
+empty.id='channelEmpty';
+$('channelList').replaceChildren(...d.messages.length?olderButton(talk,d.more):[empty]);
+addNewer(talk,d.messages);
+page.scrollTop=page.scrollHeight-fromEnd;
+}
+
+function addNewer(talk,list){
+if(!list.length)return;
+const empty=$('channelEmpty');
+if(empty)empty.remove();
+$('channelList').append(...messageNodes(talk,list,talk.last));
+talk.last=list[list.length-1];
+talk.lastId=talk.last.id;
+if(!talk.firstId)talk.firstId=list[0].id;
+}
+
+function olderButton(talk,more){
+if(!more)return [];
+const b=el('button','secondary',t('channel.older'));
+b.type='button';
+b.onclick=async()=>{
+b.disabled=true;
+try{
+const d=await profileApi('/api/channel/messages?id='+talk.id+'&before='+talk.firstId);
+if(!channelOpen(talk)||!b.isConnected)return;
+const page=$('channel'),fromEnd=page.scrollHeight-page.scrollTop;
+b.replaceWith(...olderButton(talk,d.more),...messageNodes(talk,d.messages,null));
+if(d.messages.length)talk.firstId=d.messages[0].id;
+page.scrollTop=page.scrollHeight-fromEnd;
+}catch(e){
+b.disabled=false;
+b.textContent=t('common.retry',{error:e.message});
+}
+};
+return [b];
+}
+
+// رسائل الشخص نفسه المتتابعة خلال خمس دقائق تظهر تحت اسم واحد
+function messageNodes(talk,list,before){
+return list.map(m=>{
+const same=before&&before.author.public_id===m.author.public_id&&m.created_at-before.created_at<300000;
+before=m;
+const box=el('article','chmsg'+(same?'':' first'));
+if(!same){
+const pic=el('a','avatar');
+drawAvatar(pic,m.author);
+if(m.author.public_id)pic.href='#u/'+m.author.public_id;
+pic.setAttribute('aria-label',nameOf(m.author));
+const by=el('div','by');
+by.append(autoText('b','',nameOf(m.author)));
+if(isMod(m.role))by.append(el('span','role',t('role.'+m.role)));
+by.append(el('small','',when(m.created_at)));
+box.append(pic,by);
+}
+if(m.text)box.append(autoText('p','text',m.text));
+if(m.work)box.append(workCard(talk,m));
+box.append(iconButton('more',t('channel.more'),()=>openMessageMenu(talk,m)));
+return box;
+});
+}
+
+/* بطاقة العمل: صورة ثابتة داخل iframe بدون أي صلاحية، والضغط يشغّلها في openPlayer
+داخل iframe بصلاحية allow-scripts وحدها. هكذا لا يجمّد عمل مؤذٍ القناة لمجرد فتحها */
+function workCard(talk,m){
+const w=m.work,card=el('div','workcard');
+const info=el('div','who');
+info.append(autoText('b','',w.title),el('small','',typeName(w.type)));
+if(w.maker)info.append(autoText('small','',t('channel.maker',{name:nameOf(w.maker)})));
+if(w.gone){
+info.append(el('small','',t('channel.workGone')));
+card.append(info);
+return card;
+}
+const load=()=>{
+if(!talk.works.has(m.id)){
+const x=profileApi('/api/channel/work?id='+talk.id+'&message='+m.id).then(d=>({...d,framed:true}));
+x.catch(()=>talk.works.delete(m.id));
+talk.works.set(m.id,x);
+}
+return talk.works.get(m.id);
+};
+card.append(media(w.type,w.title,load,e=>toast(e.message)),info);
+if(w.post){
+const a=el('a','',t('channel.openPost'));
+a.href='#post/'+w.post;
+info.append(a);
+}
+return card;
+}
+
+function openMessageMenu(talk,m){
+const rows=[];
+const refresh=()=>{if(channelOpen(talk))fetchChannel(talk).catch(()=>{});};
+const url=path=>path+'?id='+talk.id+'&message='+m.id;
+if(!m.mine)rows.push(pickerRow(t('channel.report'),icon('flag'),()=>openChannelReport(url('/api/channel/report'))));
+if(m.mine||isMod(talk.role))rows.push(pickerRow(t('channel.deleteMessage'),icon('trash'),()=>{
+if(confirm(t('channel.confirmMessage')))pickerDo(()=>profileApi(url('/api/channel/message'),{method:'DELETE'}),refresh);
+},'danger'));
+rows.push(...memberRows(talk.server,{...m.author,role:m.role,me:m.mine},talk.role,()=>{
+if(channelOpen(talk))resetChannel(talk).catch(()=>{});
+}));
+openPicker(t('channel.more'),...rows);
+}
+
+function openChannelReport(url){
+const form=el('form','fields');
+const reason=el('textarea');
+reason.dir='auto';
+reason.rows=2;
+reason.minLength=3;
+reason.maxLength=300;
+reason.required=true;
+reason.placeholder=t('posts.reportPlaceholder');
+reason.setAttribute('aria-label',t('channel.reportWhy'));
+const chips=el('div','chips');
+chips.append(...['posts.reportAbuse','posts.reportScam','posts.reportStolen'].map(key=>{
+const b=el('button','',t(key));
+b.type='button';
+b.onclick=()=>{reason.value=b.textContent;};
+return b;
+}));
+form.append(chips,reason,el('button','primary',t('posts.reportSend')));
+form.onsubmit=e=>{
+e.preventDefault();
+pickerDo(()=>profileApi(url,sendJson({reason:reason.value})),()=>toast(t('posts.reported')));
+};
+openPicker(t('channel.reportWhy'),form);
+}
+
+// طلب واحد فقط بنفس الوقت حتى لا تتكرر رسالة
+function fetchChannel(talk){
+if(!talk.loading)talk.loading=(async()=>{
+const d=await profileApi('/api/channel/messages?id='+talk.id+'&after='+talk.lastId);
+if(!channelOpen(talk))return;
+if(d.removals!==talk.removals){await resetChannel(talk);return;}
+const page=$('channel'),nearEnd=page.scrollHeight-page.scrollTop-page.clientHeight<120;
+addNewer(talk,d.messages);
+if(nearEnd&&d.messages.length)page.scrollTop=page.scrollHeight;
+})().finally(()=>{talk.loading=null;});
+return talk.loading;
+}
+
+function pollChannel(talk){
+clearTimeout(talk.timer);
+if(!channelOpen(talk)||document.hidden)return; // يعود من visibilitychange
+talk.timer=setTimeout(async()=>{
+if(!channelOpen(talk))return;
+try{
+await fetchChannel(talk);
+if(channelOpen(talk))$('channelMsg').textContent='';
+}catch(e){
+if(!channelOpen(talk))return;
+$('channelMsg').textContent=e.message;
+if(e.status===401)return;
+if(e.status===403){$('channelForm').hidden=true;return;} // طُرد العضو أو حُذفت القناة
+}
+pollChannel(talk);
+},CHANNEL_POLL);
+}
+
+document.addEventListener('visibilitychange',()=>{
+const talk=channel;
+if(!talk)return;
+clearTimeout(talk.timer);
+if(document.hidden||!channelOpen(talk)||$('channelForm').hidden)return;
+fetchChannel(talk).catch(()=>{});
+pollChannel(talk);
+});
+
+$('channelForm').addEventListener('submit',async e=>{
+e.preventDefault();
+const talk=channel,btn=e.target.querySelector('button');
+const text=$('channelText').value.trim();
+if(!talk||!text||btn.disabled)return;
+btn.disabled=true;
+$('channelMsg').textContent='';
+try{
+await profileApi('/api/channel/messages?id='+talk.id,sendJson({text}));
+if(channelOpen(talk)){
+if($('channelText').value.trim()===text)$('channelText').value=''; // لا يمسح ما كتبه أثناء الإرسال
+if(talk.loading)await talk.loading.catch(()=>{});
+await fetchChannel(talk);
+if(channelOpen(talk))$('channel').scrollTop=$('channel').scrollHeight;
+}
+}catch(err){
+if(channelOpen(talk))toast(err.message);
+}
+btn.disabled=false;
+});
+
+$('channelText').addEventListener('keydown',e=>{
+if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){
+e.preventDefault();
+$('channelForm').requestSubmit();
+}
+});
+
 /* ---------- اكتشاف الأعمال بالردود ---------- */
 
 // يرجع {works:[{type,content}],cut} حيث cut يعني أن الكود انقطع قبل نهايته
@@ -2609,14 +3497,18 @@ sendMessage();
 });
 
 document.addEventListener('keydown',e=>{
-if(e.key!=='Escape')return;
+if(e.key!=='Escape'||$('picker').open)return; // القائمة السفلية تغلق نفسها
 if(!$('storySheet').hidden)closeSheet();
 else if(!$('story').hidden)closeStory();
 else if(!$('storyNew').hidden)closeStoryNew();
 else if(!$('player').hidden)closePlayer();
 else if(!$('publish').hidden)closePublish();
+else if(!$('serverNew').hidden)closeServerForm();
+else if(!$('server').hidden)location.hash='#servers';
+else if(!$('members').hidden)$('membersBack').click();
+else if(!$('channel').hidden)$('channelBack').click();
 else if(!$('settings').hidden||!$('library').hidden)location.hash='#profile';
-else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden)closeProfile();
+else if(!$('profile').hidden||!$('posts').hidden||!$('friends').hidden||!$('dm').hidden||!$('servers').hidden)closeProfile();
 else toggleDrawer(false);
 });
 
