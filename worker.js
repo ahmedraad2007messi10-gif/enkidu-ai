@@ -57,7 +57,8 @@ const MB=1024*1024;
 const UPLOADS_PER_DAY=30;
 const UPLOAD_GAP=5; // ثوانٍ بين كل رفع والذي بعده
 const MEDIA_QUOTA=200*MB; // مساحة كل حساب
-const MEDIA_MAX={image:5*MB,video:25*MB,file:10*MB};
+const MEDIA_SPACE=900*MB; // مساحة كل التطبيق. الخطة المجانية في KV حدها 1GB
+const MEDIA_MAX={image:5*MB,video:25*MB,file:10*MB}; // KV لا يقبل أكثر من 25MB للملف
 const UPLOAD_LIFE=60*MINUTE; // رفع لم يكتمل خلالها يُحذف
 const TEXT_SNIFF=64*1024; // ما يُفحص من ملف txt
 const POSTS_PER_DAY=10;
@@ -1775,9 +1776,9 @@ return length<3||length>300?fail(400,'report'):reason;
 }
 
 /* ---------- وسائط الرسائل ----------
-الملف نفسه في R2 (الربط MEDIA)، وبياناته فقط في جدول media: التفاصيل في migrations/0015_media.sql
+الملف نفسه في Cloudflare KV (الربط MEDIA)، وبياناته فقط في جدول media: التفاصيل في migrations/0015_media.sql
 المسار: يُحجز الصف (ready=0) ← يُرفع الملف ← تُضاف الرسالة ويُربط بها الصف بعملية واحدة.
-حذف الرسالة بأي طريقة (أو القناة أو السيرفر أو الحساب) يفك الربط، ثم تحذف sweepMedia الملف من R2.
+حذف الرسالة بأي طريقة (أو القناة أو السيرفر أو الحساب) يفك الربط، ثم تحذف sweepMedia الملف من KV.
 لا يوجد رابط عام: كل تحميل يمر من getMedia التي تتحقق من العضوية */
 
 const MEDIA_TYPES={
@@ -1807,7 +1808,8 @@ const MAY_POST='EXISTS(SELECT 1 FROM media d JOIN users u ON u.id=d.owner_id WHE
 const mediaDb={
 // فحص المساحة والحجز بأمر واحد، فلا يتجاوزها طلبان متزامنان
 reserve:async(env,owner,m)=>await env.DB.prepare(`INSERT INTO media (id,owner_id,object_key,kind,mime,name,size,created_at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8
-WHERE (SELECT COALESCE(SUM(size),0) FROM media WHERE owner_id=?2)+?7<=?9 RETURNING id`).bind(m.id,owner,m.key,m.kind,m.mime,m.name,m.size,Date.now(),MEDIA_QUOTA).first()!==null,
+WHERE (SELECT COALESCE(SUM(size),0) FROM media WHERE owner_id=?2)+?7<=?9 AND (SELECT COALESCE(SUM(size),0) FROM media)+?7<=?10 RETURNING id`).bind(m.id,owner,m.key,m.kind,m.mime,m.name,m.size,Date.now(),MEDIA_QUOTA,MEDIA_SPACE).first()!==null,
+used:(env,owner)=>env.DB.prepare('SELECT COALESCE(SUM(size),0) AS n FROM media WHERE owner_id=?1').bind(owner).first('n'),
 sendToChannel:async(env,me,channel,id,text)=>{
 const now=Date.now();
 const r=await env.DB.batch([
@@ -1868,17 +1870,18 @@ const found=new Map(rows.map(r=>[r.message_id,{type:r.type,title:r.title}]));
 return messages.map(m=>found.has(m.id)?{...m,text:'',work:found.get(m.id)}:m);
 }
 
-// يحذف من R2 كل ملف لم تعد له رسالة، ثم صفه. إذا فشل R2 يبقى الصف ويُعاد الحذف لاحقاً
+// يحذف من KV كل ملف لم تعد له رسالة، ثم صفه. KV يحذف ملفاً ملفاً، لذلك 100 في كل مرة والباقي بعد دقيقة.
+// الملف الذي فشل حذفه يبقى صفه ويُعاد لاحقاً
 async function sweepMedia(env){
 if(!env.MEDIA)return;
 try{
 const free='channel_message_id IS NULL AND message_id IS NULL AND (ready=1 OR created_at<?1)',old=Date.now()-UPLOAD_LIFE;
-for(let i=0;i<10;i++){
-const rows=(await env.DB.prepare(`SELECT id,object_key FROM media WHERE ${free} LIMIT 500`).bind(old).all()).results;
+const rows=(await env.DB.prepare(`SELECT id,object_key FROM media WHERE ${free} LIMIT 100`).bind(old).all()).results;
 if(!rows.length)return;
-await env.MEDIA.delete(rows.map(r=>r.object_key));
-await env.DB.prepare(`DELETE FROM media WHERE ${free} AND id IN (SELECT value FROM json_each(?2))`).bind(old,JSON.stringify(rows.map(r=>r.id))).run();
-}
+const done=await Promise.allSettled(rows.map(r=>env.MEDIA.delete(r.object_key)));
+const gone=rows.filter((r,i)=>done[i].status==='fulfilled').map(r=>r.id);
+if(gone.length<rows.length)console.error('media delete',done.find(d=>d.status==='rejected').reason);
+await env.DB.prepare(`DELETE FROM media WHERE ${free} AND id IN (SELECT value FROM json_each(?2))`).bind(old,JSON.stringify(gone)).run();
 }catch(e){
 if(!noTable(e,'media'))console.error(e);
 }
@@ -1908,7 +1911,7 @@ const start=new TextDecoder().decode(b.subarray(0,1024)).trimStart();
 return /^(<(!doctype|!--|html|head|body|script|style|svg|iframe|\?xml|\?php)|#!)/i.test(start)?null:'text/plain';
 }
 
-// يقرأ أول الملف فقط، والبقية تمر إلى R2 مباشرة دون أن تُجمع في الذاكرة
+// يقرأ أول الملف فقط، والبقية تمر إلى KV مباشرة دون أن تُجمع في الذاكرة
 async function readHead(body){
 const reader=body.getReader(),chunks=[];
 let length=0,ended=false;
@@ -1940,7 +1943,13 @@ throw e;
 writer.releaseLock();
 if(!ended)await body.pipeTo(writable);
 };
-await Promise.all([env.MEDIA.put(m.key,readable,{httpMetadata:{contentType:m.mime}}),feed()]);
+const put=env.MEDIA.put(m.key,readable);
+try{
+await Promise.all([put,feed()]);
+}catch(e){
+await put.catch(()=>{}); // ننتظر نهاية الحفظ، وإلا قد يُكتب الملف بعد أن نحذفه
+throw e;
+}
 }
 
 /* يرفع ملفاً واحداً ويرسله. to.post يضيف الرسالة ويرجع false إذا لم يعد صاحبها عضواً أو صديقاً.
@@ -1978,7 +1987,8 @@ if(size>MEDIA_MAX[kind])return fail(413,'mediaTooBig',{max:MEDIA_MAX[kind]/MB});
 await protect(env,(await loadSettings(env)).rules,me,name,false);
 const id=randomHex(8);
 const m={id,key:randomHex(24),kind,mime,name,size};
-if(!await mediaDb.reserve(env,me,m))return fail(409,'mediaQuota',{max:MEDIA_QUOTA/MB},'MEDIA_QUOTA');
+if(!await mediaDb.reserve(env,me,m))return await mediaDb.used(env,me)+size>MEDIA_QUOTA
+?fail(409,'mediaQuota',{max:MEDIA_QUOTA/MB},'MEDIA_QUOTA'):fail(507,'mediaFull',{},'MEDIA_FULL');
 let sent=false;
 try{
 await putFile(env,m,request.body,start);
@@ -1999,6 +2009,28 @@ if(!m||(!m[1]&&!m[2]))return null;
 const start=m[1]?Number(m[1]):Math.max(0,size-Number(m[2]));
 const end=m[1]&&m[2]?Math.min(Number(m[2]),size-1):size-1;
 return start<=end?{start,end}:false;
+}
+
+// KV يرجع الملف كاملاً دائماً، فنمرر الجزء المطلوب منه ونتوقف عند نهايته
+function cut(file,start,end){
+const {readable,writable}=new FixedLengthStream(end-start+1);
+const copy=async()=>{
+const reader=file.getReader(),writer=writable.getWriter();
+try{
+for(let at=0;at<=end;){
+const {done,value}=await reader.read();
+if(done)throw new Error('media: short file');
+if(at+value.length>start)await writer.write(value.subarray(Math.max(0,start-at),end+1-at));
+at+=value.length;
+}
+await writer.close();
+}catch(e){
+await writer.abort(e).catch(()=>{}); // أغلق المستخدم الفيديو قبل نهايته
+}
+await reader.cancel().catch(()=>{});
+};
+waitUntil(copy());
+return readable;
 }
 
 function disposition(m){
@@ -2026,11 +2058,11 @@ if(request.headers.get('if-none-match')===headers.etag)return new Response(null,
 const range=rangeOf(request,m.size);
 if(range===false)return new Response(null,{status:416,headers:{...headers,'content-range':'bytes */'+m.size}});
 const length=range?range.end-range.start+1:m.size;
-const file=await env.MEDIA.get(m.object_key,range?{range:{offset:range.start,length}}:{});
+const file=await env.MEDIA.get(m.object_key,'stream');
 if(!file)return fail(404,'noMedia');
 headers['content-length']=String(length);
 if(range)headers['content-range']=`bytes ${range.start}-${range.end}/${m.size}`;
-return new Response(file.body,{status:range?206:200,headers});
+return new Response(length===m.size?file.pipeThrough(new FixedLengthStream(m.size)):cut(file,range.start,range.end),{status:range?206:200,headers});
 }
 
 /* ---------- السيرفرات والقنوات ----------
