@@ -424,7 +424,7 @@ let profile=null;
 try{
 profile=await ownProfile(env,await db.profile(env,user.id));
 }catch(e){console.error(e);} // خلل البروفايل ما يمنع الدخول
-return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile,...more},200,headers);
+return json({username:user.username,news:await newsCount(env,user.id),invites:await inviteNews(env,user.id),remaining:Math.max(0,limit-used),limit,warning:user.pending_warning||null,profile,has_code:await codeState(env,user.id),...more},200,headers);
 }
 
 async function register(request,env){
@@ -511,6 +511,16 @@ return null;
 }
 }
 
+// هل لدى الحساب رمز؟ null إذا تعذّرت المعرفة، فلا ننبه المستخدم بالخطأ
+async function codeState(env,userId){
+try{
+return await db.hasCode(env,userId);
+}catch(e){
+console.error(e);
+return null;
+}
+}
+
 // رمز جديد من الإعدادات، والقديم يتوقف
 async function renewCode(request,env){
 const user=await sessionUser(request,env);
@@ -550,9 +560,7 @@ async function accountInfo(request,env){
 const user=await sessionUser(request,env);
 if(!user)return fail(401,'signInFirst');
 const c=await db.changes(env,user.id);
-let has_code=false;
-try{has_code=await db.hasCode(env,user.id);}catch(e){console.error(e);}
-return json({username:user.username,has_code,name_days:daysLeft(c.name_at,NAME_DAYS),username_days:daysLeft(c.username_at,USERNAME_DAYS)},200);
+return json({username:user.username,has_code:await codeState(env,user.id),name_days:daysLeft(c.name_at,NAME_DAYS),username_days:daysLeft(c.username_at,USERNAME_DAYS)},200);
 }
 
 // يرجع رد الخطأ، أو null إذا كانت كلمة السر صحيحة. الخطأ 400 وليس 401 لأن الجلسة نفسها سليمة
