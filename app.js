@@ -159,7 +159,6 @@ drawNotice(account.has_code);
 /* تنبيه لمن ليس عنده رمز استرجاع. "لاحقاً" يخفيه 3 أيام على هذا الجهاز */
 
 const NOTICE_REST=3*24*3600*1000;
-let openRecovery=false; // الإعدادات تفتح على قسم الرمز مباشرة
 
 function noticeKey(){return 'enkidu-notice:'+(profile?profile.public_id:user);}
 
@@ -172,9 +171,19 @@ $('codeNotice').hidden=true;
 try{localStorage.setItem(noticeKey(),Date.now());}catch(e){}
 };
 
-$('noticeCreate').onclick=()=>{
-openRecovery=true;
-location.hash='#settings';
+// البطاقة تظهر لمن ليس لديه رمز فقط، فيظهر الرمز الأول مباشرة بدون كلمة السر
+$('noticeCreate').onclick=async()=>{
+const button=$('noticeCreate');
+if(button.disabled)return;
+button.disabled=true;
+try{
+const d=await profileApi('/api/account/recovery',sendJson({}));
+drawCodeState(true);
+await saveCode(d.recovery_code);
+}catch(e){
+toast(e.message);
+}
+button.disabled=false;
 };
 
 // تحذير الإدارة يظهر مرة واحدة، ثم نخبر السيرفر حتى يمسحه
@@ -383,9 +392,29 @@ if($('newPass').value!==$('newPass2').value)throw fault('security.mismatch');
 return [await profileApi('/api/account/password',sendJson({password:$('oldPass').value,next:$('newPass').value})),t('security.passwordSaved')];
 });
 
-securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:$('recoveryPass').value})),t('recovery.created')]);
+securityForm($('recoveryForm'),async()=>[await profileApi('/api/account/recovery',sendJson({password:firstCode?undefined:$('recoveryPass').value})),t('recovery.created')]);
+
+let firstCode=false; // الحساب بلا رمز، فينشئ الأول بدون كلمة السر
+
+// من نسي كلمة السر وهو داخل حسابه: ينشئ رمزاً أولاً، ثم يدخل به
+$('passwordForgot').onclick=()=>{
+if(firstCode){
+$('passwordBox').open=false;
+$('recoveryBox').open=true;
+$('recoveryForm').querySelector('button').focus();
+return;
+}
+const name=user;
+if(!startAdding())return;
+setMode('code');
+$('authUser').value=name;
+$('authCode').focus();
+};
 
 function drawCodeState(has){
+firstCode=has===false;
+$('recoveryLabel').hidden=$('recoveryWhy').hidden=$('recoveryPass').hidden=firstCode;
+$('recoveryPass').required=!firstCode;
 $('recoveryState').textContent=has===null?'':t(has?'recovery.has':'recovery.none');
 drawNotice(has);
 }
@@ -404,13 +433,16 @@ if(ticket===profileRequest)drawCodeState(d.has_code);
 }catch(e){} // الحالة للتوضيح فقط
 }
 
-$('addAccount').onclick=()=>{
-if(busy){$('accountsMsg').textContent=t('accounts.busy');return;}
+function startAdding(){
+if(busy){$('accountsMsg').textContent=t('accounts.busy');return false;}
 askLogin();
 adding=true;
 $('authCancel').hidden=false;
 $('authUser').focus();
-};
+return true;
+}
+
+$('addAccount').onclick=startAdding;
 
 // التراجع عن إضافة حساب: نرجع للحساب المفتوح
 function stopAdding(){
@@ -685,12 +717,6 @@ loadLibrary(ticket);
 if(settings){
 toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
-if(openRecovery){
-openRecovery=false;
-$('accounts').hidden=false;
-$('accounts').open=$('recoveryBox').open=true;
-$('recoveryPass').focus();
-}
 loadAccounts(ticket);
 loadSecurity(ticket);
 }

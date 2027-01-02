@@ -214,6 +214,7 @@
 <small data-i18n="security.passwordHint"></small>
 <div class="pagemsg" role="status"></div>
 <button class="primary" type="submit" data-i18n="common.save"></button>
+<button id="passwordForgot" class="secondary" type="button" data-i18n="security.forgot"></button>
 </form>
 </details>
 <details id="recoveryBox" class="drop">
@@ -221,8 +222,8 @@
 <form id="recoveryForm" class="fields">
 <small id="recoveryState"></small>
 <small data-i18n="recovery.about"></small>
-<label for="recoveryPass" data-i18n="recovery.password"></label>
-<small data-i18n="recovery.why"></small>
+<label id="recoveryLabel" for="recoveryPass" data-i18n="recovery.password"></label>
+<small id="recoveryWhy" data-i18n="recovery.why"></small>
 <input id="recoveryPass" type="password" dir="auto" autocomplete="current-password" maxlength="128" required>
 <div class="pagemsg" role="status"></div>
 <button class="primary" type="submit" data-i18n="recovery.create"></button>
