@@ -150,6 +150,7 @@ setProfile(account.profile);
 setNews(account.news);
 setInvites(account.invites);
 setNotices(account.notices);
+syncPush();
 setQuota(account.remaining,account.limit);
 $('auth').hidden=true;
 if(account.warning)showWarning(account.warning);
@@ -233,6 +234,7 @@ btn.disabled=$('authSwitch').disabled=$('authForgot').disabled=false;
 
 async function logout(){
 if(busy)return;
+await leavePush();
 try{
 const r=await fetch('/api/logout',{method:'POST'});
 if(!r.ok)throw new Error();
@@ -379,6 +381,7 @@ const [d,text]=await send();
 form.reset();
 msg.textContent=text;
 if(d.recovery_code)drawCodeState(true);
+syncPush(); // كلمة سر جديدة توقف الأجهزة القديمة، وهذا الجهاز باقٍ
 await saveCode(d.recovery_code);
 }catch(err){
 msg.textContent=err.message;
@@ -705,6 +708,7 @@ $('notices').hidden=!notices;
 if(notices){
 if(!user){$('notices').hidden=true;showAuth();return;}
 toggleDrawer(false);
+drawPush();
 loadNotices(ticket);
 }
 const library=location.hash==='#library';
@@ -719,6 +723,7 @@ toggleDrawer(false);
 $('settingsList').querySelectorAll('details').forEach(d=>{d.open=false;});
 loadAccounts(ticket);
 loadSecurity(ticket);
+drawPush();
 }
 $('dm').hidden=!dm;
 if(friends||dm){
@@ -785,6 +790,8 @@ if(!$('settings').hidden){
 loadAccounts(profileRequest);
 loadSecurity(profileRequest);
 }
+drawPush();
+syncPush();
 // الرد الذي يُكتب الآن ليس محفوظاً بعد، فنعيده كما هو
 const live=busy&&messages.lastChild;
 render();
@@ -941,6 +948,99 @@ function setNews(n){
 $('friendBadge').textContent=n>99?'99+':n||'';
 $('friendBadge').hidden=!n;
 }
+
+/* إشعارات الهاتف: تصل والتطبيق مغلق. الاشتراك يتبع الجهاز، ويرتبط بالحساب المفتوح فيه */
+
+const pushReady='serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+let pushWork=false;
+
+async function pushDevice(){
+// وليس ready، لأنها تنتظر إلى الأبد إذا فشل تسجيل sw.js
+const reg=pushReady&&await navigator.serviceWorker.getRegistration();
+return reg?reg.pushManager.getSubscription():null;
+}
+
+function deviceData(device,hello){
+const {endpoint,keys}=device.toJSON();
+return {endpoint,p256dh:keys.p256dh,auth:keys.auth,lang:i18n.lang,hello};
+}
+
+async function drawPush(message=''){
+const on=!!await pushDevice().catch(()=>null)&&Notification.permission==='granted';
+const blocked=pushReady&&Notification.permission==='denied';
+document.querySelectorAll('.pushBox').forEach(box=>{
+box.querySelector('.pushText').textContent=t(!pushReady?'push.unsupported':blocked?'push.blocked':on?'push.on':'push.off');
+box.querySelector('.pagemsg').textContent=message;
+const b=box.querySelector('.pushSwitch');
+b.textContent=t(on?'push.stop':'push.start');
+b.className='pushSwitch '+(on?'secondary':'primary');
+b.hidden=!pushReady||blocked;
+b.disabled=pushWork;
+// في صفحة الإشعارات ندعو لتفعيلها فقط، والإيقاف من الإعدادات
+box.hidden=box.id==='noticePush'&&!message&&(on||!pushReady);
+});
+}
+
+async function startPush(){
+// طلب الإذن أولاً وبدون انتظار قبله، لأن المتصفح يشترط أن يكون من ضغطة المستخدم
+if(await Notification.requestPermission()!=='granted')return '';
+const {key}=await profileApi('/api/push');
+const reg=await navigator.serviceWorker.ready;
+const old=await reg.pushManager.getSubscription();
+if(old)await old.unsubscribe();
+let device;
+try{
+device=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+}catch(e){throw fault('push.failed');}
+try{
+await profileApi('/api/push',sendJson(deviceData(device,true)));
+}catch(e){
+await device.unsubscribe().catch(()=>{});
+throw e;
+}
+return t('push.started');
+}
+
+async function stopPush(){
+const device=await pushDevice();
+if(!device)return;
+const data=sendJson({endpoint:device.endpoint});
+await device.unsubscribe();
+fetch('/api/push',{...data,method:'DELETE'}).catch(()=>{});
+}
+
+document.querySelectorAll('.pushSwitch').forEach(b=>{b.onclick=async()=>{
+if(pushWork)return;
+pushWork=true;
+document.querySelectorAll('.pushSwitch').forEach(x=>{x.disabled=true;});
+let message='';
+try{
+message=await pushDevice()&&Notification.permission==='granted'?await stopPush():await startPush();
+}catch(e){message=e.message;}
+pushWork=false;
+drawPush(message);
+};});
+
+// الجهاز المفعّل يتبع الحساب المفتوح واللغة الحالية
+async function syncPush(){
+try{
+const device=await pushDevice();
+if(device&&user)await fetch('/api/push',sendJson(deviceData(device,false)));
+}catch(e){}
+}
+
+// قبل الخروج: لا تصل إشعارات حساب لم يعد مفتوحاً
+async function leavePush(){
+try{
+const device=await pushDevice();
+if(device)await fetch('/api/push',{...sendJson({endpoint:device.endpoint}),method:'DELETE'});
+}catch(e){}
+}
+
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{
+if(e.data.kind==='news')refreshNews();
+if(e.data.kind==='open'&&/^#[a-z]+(\/[0-9a-f]+)?$/.test(e.data.url))location.hash=e.data.url;
+});
 
 /* الإشعارات: الجرس في المحادثة والمنشورات، والصفحة #notices */
 
